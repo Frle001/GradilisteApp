@@ -171,3 +171,7 @@ export function canImportMaterials(role: string): boolean {
 export function canManageMaterials(role: string): boolean {
   return role === 'direktor' || role === 'inzenjer'
 }
+
+export function canCorrectMaterials(role: string): boolean {
+  return role === 'direktor' || role === 'inzenjer'
+}

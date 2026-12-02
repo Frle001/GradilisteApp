@@ -33,6 +33,23 @@ type UpdateMaterialRequest struct {
 	TrackingType    string  `json:"tracking_type"` // "stock" (default) or "work"
 }
 
+// ── Quantity correction ───────────────────────────────────────────────────────
+
+type CorrectAvailableQtyRequest struct {
+	NewQuantity float64 `json:"new_quantity" binding:"min=0"`
+	Reason      *string `json:"reason"`
+}
+
+type ProjectMaterialCorrectionItem struct {
+	ID                 string  `json:"id"`
+	PreviousQty        float64 `json:"previous_qty"`
+	NewQty             float64 `json:"new_qty"`
+	Delta              float64 `json:"delta"`
+	CorrectedByName    string  `json:"corrected_by_name"`
+	Reason             *string `json:"reason"`
+	CreatedAt          string  `json:"created_at"`
+}
+
 // ── Legacy import types (kept for internal use) ───────────────────────────────
 
 type ImportPreviewRow struct {

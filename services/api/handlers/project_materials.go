@@ -213,8 +213,34 @@ func (h *ProjectMaterialHandler) ImportConfirm(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// PATCH /api/projects/:id/materials/:materialId/correct
+// Sets available_quantity to new_quantity. Only direktor and inženjer.
+func (h *ProjectMaterialHandler) CorrectAvailableQty(c *gin.Context) {
+	u := appctx.GetAuthUser(c)
+	projectID := c.Param("id")
+	materialID := c.Param("materialId")
+
+	var req dto.CorrectAvailableQtyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	prevQty, err := h.svc.CorrectAvailableQty(c.Request.Context(), u.CompanyID, projectID, materialID, u.Role, u.UserID, req)
+	if err != nil {
+		respondMaterialError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"new_quantity":      req.NewQuantity,
+		"previous_quantity": prevQty,
+	})
+}
+
 func respondMaterialError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, services.ErrForbidden):
+		c.JSON(http.StatusForbidden, gin.H{"error": "Nemate ovlast za ovu akciju."})
 	case errors.Is(err, repositories.ErrMaterialNotFound), errors.Is(err, repositories.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
 	case errors.Is(err, repositories.ErrMaterialDuplicate):

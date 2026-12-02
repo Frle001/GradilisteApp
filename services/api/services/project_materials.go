@@ -3,9 +3,10 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/gradiliste/api/dto"
 	"github.com/gradiliste/api/repositories"
@@ -14,16 +15,23 @@ import (
 var ErrImportJobConflict = errors.New("import job already confirmed or not in required state")
 var ErrProjectArchived = errors.New("cannot import materials into an archived project")
 
+// projMatCorrRepoIface covers only the correction operation on project_materials.
+// Satisfied by *repositories.ProjectMaterialRepository.
+type projMatCorrRepoIface interface {
+	CorrectAvailableQty(ctx context.Context, tx pgx.Tx, companyID, projectID, projectMaterialID, callerUserID string, newQty float64, reason *string) (float64, error)
+}
+
 type ProjectMaterialService struct {
-	db         *pgxpool.Pool
+	db         txBeginner
 	matRepo    *repositories.ProjectMaterialRepository
+	corrRepo   projMatCorrRepoIface
 	importRepo *repositories.ImportJobRepository
 	auditRepo  *repositories.AuditRepository
 	projRepo   *repositories.ProjectRepository
 }
 
 func NewProjectMaterialService(
-	db *pgxpool.Pool,
+	db txBeginner,
 	matRepo *repositories.ProjectMaterialRepository,
 	importRepo *repositories.ImportJobRepository,
 	auditRepo *repositories.AuditRepository,
@@ -32,6 +40,7 @@ func NewProjectMaterialService(
 	return &ProjectMaterialService{
 		db:         db,
 		matRepo:    matRepo,
+		corrRepo:   matRepo,
 		importRepo: importRepo,
 		auditRepo:  auditRepo,
 		projRepo:   projRepo,
@@ -195,6 +204,42 @@ func (s *ProjectMaterialService) Deactivate(ctx context.Context, id, projectID, 
 		EntityID:   &id,
 	})
 	return nil
+}
+
+// ── Quantity correction ────────────────────────────────────────────────────────
+
+// CorrectAvailableQty sets available_quantity to req.NewQuantity.
+// Only direktor and inženjer may call this. Runs in an atomic transaction.
+// Returns the quantity that was stored before the correction.
+func (s *ProjectMaterialService) CorrectAvailableQty(
+	ctx context.Context,
+	companyID, projectID, materialID, callerRole, callerUserID string,
+	req dto.CorrectAvailableQtyRequest,
+) (previousQty float64, err error) {
+	switch callerRole {
+	case "direktor", "inzenjer":
+	default:
+		return 0, ErrForbidden
+	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	prevQty, err := s.corrRepo.CorrectAvailableQty(ctx, tx, companyID, projectID, materialID, callerUserID, req.NewQuantity, req.Reason)
+	if err != nil {
+		if errors.Is(err, repositories.ErrMaterialNotFound) {
+			return 0, repositories.ErrMaterialNotFound
+		}
+		return 0, fmt.Errorf("correct available qty: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit tx: %w", err)
+	}
+	return prevQty, nil
 }
 
 // ── Step 1: Analyze ───────────────────────────────────────────────────────────

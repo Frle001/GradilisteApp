@@ -15,6 +15,7 @@ func RegisterProjectMaterialRoutes(
 ) {
 	manageRoles := requireRoles("direktor", "inzenjer")
 	reportRoles := requireRoles("poslovoda", "direktor", "inzenjer")
+	correctionRoles := requireRoles("direktor", "inzenjer")
 
 	// authRequired is already on the parent group — no need to add it again.
 	projects.GET("/:id/materials", h.List)
@@ -23,6 +24,7 @@ func RegisterProjectMaterialRoutes(
 	projects.PUT("/:id/materials/:materialId", manageRoles, h.Update)
 	projects.DELETE("/:id/materials/:materialId", manageRoles, h.Delete)
 	projects.PATCH("/:id/materials/:materialId/deactivate", manageRoles, h.Deactivate)
+	projects.PATCH("/:id/materials/:materialId/correct", correctionRoles, h.CorrectAvailableQty)
 
 	// Phase 6.5 wizard import flow (3 steps):
 	//   Step 1: POST /import/analyze  — upload xlsx, detect headers, suggest mappings

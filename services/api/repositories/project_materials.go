@@ -289,6 +289,55 @@ func (r *ProjectMaterialRepository) ResolveOrCreate(ctx context.Context, company
 	return &m, nil
 }
 
+// CorrectAvailableQty sets available_quantity to newQty within an open transaction,
+// locking the row with SELECT FOR UPDATE to prevent lost updates, then writes an audit row.
+// Returns the quantity that was set before the correction.
+func (r *ProjectMaterialRepository) CorrectAvailableQty(
+	ctx context.Context,
+	tx pgx.Tx,
+	companyID, projectID, projectMaterialID, callerUserID string,
+	newQty float64,
+	reason *string,
+) (previousQty float64, err error) {
+	err = tx.QueryRow(ctx,
+		`SELECT available_quantity
+		 FROM project_materials
+		 WHERE id = $1::uuid AND company_id = $2::uuid AND active = true
+		 FOR UPDATE`,
+		projectMaterialID, companyID,
+	).Scan(&previousQty)
+	if err != nil {
+		if isNoRows(err) {
+			return 0, ErrMaterialNotFound
+		}
+		return 0, fmt.Errorf("lock project_material for correction: %w", err)
+	}
+
+	_, err = tx.Exec(ctx,
+		`UPDATE project_materials
+		 SET available_quantity = $1
+		 WHERE id = $2::uuid AND company_id = $3::uuid`,
+		newQty, projectMaterialID, companyID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("update available_quantity: %w", err)
+	}
+
+	_, err = tx.Exec(ctx,
+		`INSERT INTO project_material_corrections
+		 (company_id, project_id, project_material_id, previous_qty, new_qty, corrected_by, reason)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid, $7)`,
+		companyID, projectID, projectMaterialID,
+		previousQty, newQty,
+		callerUserID, reason,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("insert correction audit: %w", err)
+	}
+
+	return previousQty, nil
+}
+
 // UpsertWithTx inserts or updates a material within a transaction.
 // Returns (inserted bool, err).
 func (r *ProjectMaterialRepository) UpsertWithTx(ctx context.Context, tx pgx.Tx, projectID, companyID string, row dto.ImportPreviewRow) (inserted bool, err error) {

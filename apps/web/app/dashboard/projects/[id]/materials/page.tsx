@@ -14,6 +14,7 @@ import {
   type CreateMaterialPayload,
   canManageMaterials,
   canImportMaterials,
+  canCorrectMaterials,
 } from '@/lib/types/project-materials'
 import apiClient from '@/lib/api-client'
 
@@ -41,6 +42,7 @@ export default function ProjectMaterialsPage() {
 
   const canManage = !!user && canManageMaterials(user.role) && projectStatus === 'active'
   const canImport = !!user && canImportMaterials(user.role) && projectStatus === 'active'
+  const canCorrect = !!user && canCorrectMaterials(user.role) && projectStatus === 'active'
 
   useEffect(() => {
     if (!user) return
@@ -268,9 +270,12 @@ export default function ProjectMaterialsPage() {
             ) : (
               <ProjectMaterialTable
                 materials={materials}
+                projectId={projectId}
                 canManage={canManage}
+                canCorrect={canCorrect}
                 onEdit={openEdit}
                 onDelete={handleDelete}
+                onCorrectionSaved={fetchMaterials}
                 showInactive={showInactive}
               />
             )}
