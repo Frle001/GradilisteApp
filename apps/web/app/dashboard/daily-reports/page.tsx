@@ -133,6 +133,19 @@ export default function DailyReportsPage() {
           <p className="text-gi-text-subtle text-xs mt-0.5">Pregled i praćenje izvještaja s gradilišta</p>
         </div>
 
+        {/* Mobile-only "Novi izvještaj" button — the action slot in AppShell is desktop-only */}
+        {canCreate && (
+          <Link
+            href="/dashboard/daily-reports/new"
+            className="lg:hidden flex items-center justify-center gap-1.5 w-full px-4 py-2.5 bg-gi-yellow hover:bg-gi-yellow-hover text-gi-navy text-sm font-semibold rounded-lg transition-colors"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+            </svg>
+            Novi izvještaj
+          </Link>
+        )}
+
         {/* Filter toolbar */}
         <div className="flex flex-wrap gap-2">
           <input
