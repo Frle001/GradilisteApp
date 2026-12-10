@@ -41,13 +41,13 @@ type CorrectAvailableQtyRequest struct {
 }
 
 type ProjectMaterialCorrectionItem struct {
-	ID                 string  `json:"id"`
-	PreviousQty        float64 `json:"previous_qty"`
-	NewQty             float64 `json:"new_qty"`
-	Delta              float64 `json:"delta"`
-	CorrectedByName    string  `json:"corrected_by_name"`
-	Reason             *string `json:"reason"`
-	CreatedAt          string  `json:"created_at"`
+	ID              string  `json:"id"`
+	PreviousQty     float64 `json:"previous_qty"`
+	NewQty          float64 `json:"new_qty"`
+	Delta           float64 `json:"delta"`
+	CorrectedByName string  `json:"corrected_by_name"`
+	Reason          *string `json:"reason"`
+	CreatedAt       string  `json:"created_at"`
 }
 
 // ── Legacy import types (kept for internal use) ───────────────────────────────
