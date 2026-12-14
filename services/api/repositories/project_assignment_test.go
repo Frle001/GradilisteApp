@@ -1,4 +1,4 @@
-package repositories
+﻿package repositories
 
 import (
 	"os"
@@ -135,10 +135,10 @@ func TestProjectLockSQL_LocksProjectRow(t *testing.T) {
 }
 
 // Integration scenarios covered by the project row lock:
-//   Scenario J  — Two simultaneous PATCH /assign-poslovoda for the same project:
+//   Scenario J  — Two simultaneous PATCH /assign-poslavoda for the same project:
 //                 second transaction blocks on FOR UPDATE until first commits.
-//                 Combined with the partial unique index (015 migration), even if
-//                 the block is somehow bypassed the INSERT will fail at the DB level.
+//                 The existing UNIQUE(project_id, employee_id, company_id) on
+//                 project_assignments prevents double-assigning the same employee.
 
 func TestMigration015_ActivePoslovodaUniqueIndex(t *testing.T) {
 	// Resolve path relative to this test file's package directory.
@@ -155,5 +155,30 @@ func TestMigration015_ActivePoslovodaUniqueIndex(t *testing.T) {
 	}
 	if !strings.Contains(content, "active = true") {
 		t.Error("migration WHERE clause must include active = true")
+	}
+}
+
+func TestMigration042_DropActiveUniqueIndex(t *testing.T) {
+	data, err := os.ReadFile("../../../database/migrations/042_multi_poslavoda.sql")
+	if err != nil {
+		t.Fatalf("migration 042 not found: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "DROP INDEX") {
+		t.Error("migration 042 must DROP the poslavoda unique index")
+	}
+}
+func Test_PclovoadaDeactivateSingleSQL(t *testing.T) {
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "employee_id = $3::uuid") {
+		t.Error("must scope to specific employee_id ($3)")
+	}
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "active = true") {
+		t.Error("must only deactivate currently active rows")
+	}
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "project_id = $1::uuid") {
+		t.Error("must scope to target project ($1)")
+	}
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "company_id = $2::uuid") {
+		t.Error("must scope to company ($2)")
 	}
 }

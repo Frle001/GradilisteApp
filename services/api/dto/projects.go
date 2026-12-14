@@ -4,20 +4,30 @@ import "time"
 
 // ── Project list / detail ─────────────────────────────────────────────────────
 
+// PoslovodaRef is a lightweight reference to an active poslovoda assignment.
+// primary_poslovoda_id/name are kept for backward compatibility (most-recently-assigned).
+// Poslovode lists all active assignments.
+type PoslovodaRef struct {
+	ID        string `json:"id"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+}
+
 type ProjectListItem struct {
-	ID                   string     `json:"id"`
-	Name                 string     `json:"name"`
-	Address              *string    `json:"address"`
-	Description          *string    `json:"description"`
-	Status               string     `json:"status"`
-	StartDate            *string    `json:"start_date"`
-	EndDate              *string    `json:"end_date"`
-	ClosedAt             *time.Time `json:"closed_at"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
-	PrimaryPoslovodaID   *string    `json:"primary_poslovoda_id"`
-	PrimaryPoslovodaName *string    `json:"primary_poslovoda_name"`
-	AssignmentCount      int        `json:"assignment_count"`
+	ID                   string         `json:"id"`
+	Name                 string         `json:"name"`
+	Address              *string        `json:"address"`
+	Description          *string        `json:"description"`
+	Status               string         `json:"status"`
+	StartDate            *string        `json:"start_date"`
+	EndDate              *string        `json:"end_date"`
+	ClosedAt             *time.Time     `json:"closed_at"`
+	CreatedAt            time.Time      `json:"created_at"`
+	UpdatedAt            time.Time      `json:"updated_at"`
+	PrimaryPoslovodaID   *string        `json:"primary_poslovoda_id"`
+	PrimaryPoslovodaName *string        `json:"primary_poslovoda_name"`
+	Poslovode            []PoslovodaRef `json:"poslovode"`
+	AssignmentCount      int            `json:"assignment_count"`
 }
 
 type AssignmentItem struct {
@@ -46,6 +56,7 @@ type ProjectDetail struct {
 	UpdatedAt            time.Time        `json:"updated_at"`
 	PrimaryPoslovodaID   *string          `json:"primary_poslovoda_id"`
 	PrimaryPoslovodaName *string          `json:"primary_poslovoda_name"`
+	Poslovode            []PoslovodaRef   `json:"poslovode"`
 	MaterialsCount       int              `json:"materials_count"`
 	DailyReportsCount    int              `json:"daily_reports_count"`
 	Assignments          []AssignmentItem `json:"assignments"`

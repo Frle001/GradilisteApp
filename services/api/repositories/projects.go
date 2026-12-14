@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,6 +32,7 @@ type Project struct {
 	UpdatedAt            time.Time
 	PrimaryPoslovodaID   *string
 	PrimaryPoslovodaName *string
+	Poslovode            []dto.PoslovodaRef // all active poslovoda assignments
 	AssignmentCount      int
 	MaterialsCount       int
 	DailyReportsCount    int
@@ -111,11 +113,20 @@ const projectLockSQL = `
 	FOR UPDATE
 `
 
-// poslovodaDeactivateSQL deactivates all current active poslovoda assignments for a project.
+// poslovodaDeactivateSQL deactivates ALL active poslovoda assignments for a project.
+// This is kept for potential tooling use; AssignPoslovoda no longer calls it.
 const poslovodaDeactivateSQL = `
 	UPDATE project_assignments
 	SET active = false
 	WHERE project_id = $1::uuid AND company_id = $2::uuid AND role_on_project = 'poslovoda' AND active = true
+`
+
+// poslovodaDeactivateSingleSQL deactivates one specific employee's poslovoda assignment.
+const poslovodaDeactivateSingleSQL = `
+	UPDATE project_assignments
+	SET active = false
+	WHERE project_id = $1::uuid AND company_id = $2::uuid
+	  AND employee_id = $3::uuid AND role_on_project = 'poslovoda' AND active = true
 `
 
 // poslovodaUpsertSQL inserts a new poslovoda assignment or reactivates an existing one.
@@ -132,6 +143,22 @@ const poslovodaUpsertSQL = `
 		assigned_at = NOW()
 `
 
+// poslovodeSubquery returns a JSON array of all active poslovoda assignments for a project.
+// COALESCE ensures an empty JSON array '[]' is returned when no poslovodas are assigned.
+const poslovodeSubquery = `(
+	SELECT COALESCE(
+		json_agg(
+			json_build_object('id', e.id::text, 'first_name', e.first_name, 'last_name', e.last_name)
+			ORDER BY pa.updated_at DESC
+		),
+		'[]'::json
+	)
+	FROM project_assignments pa
+	JOIN employees e ON e.id = pa.employee_id
+	WHERE pa.project_id = p.id AND pa.role_on_project = 'poslovoda'
+	  AND pa.active = true AND pa.company_id = p.company_id
+)`
+
 const projectSelectCols = `
 	p.id::text,
 	p.company_id::text,
@@ -147,6 +174,7 @@ const projectSelectCols = `
 	p.updated_at,
 	` + poslovodaIDSubquery + ` AS primary_poslovoda_id,
 	` + poslovodaNameSubquery + ` AS primary_poslovoda_name,
+	` + poslovodeSubquery + ` AS poslovode,
 	(SELECT COUNT(*) FROM project_assignments pac
 	 WHERE pac.project_id = p.id AND pac.active = true AND pac.company_id = p.company_id) AS assignment_count
 `
@@ -200,16 +228,20 @@ func (r *ProjectRepository) List(ctx context.Context, companyID string, filter P
 	for rows.Next() {
 		var p Project
 		var assignmentCount int64
+		var poslovodeJSON []byte
 		if err := rows.Scan(
 			&p.ID, &p.CompanyID, &p.Name, &p.Address, &p.Description,
 			&p.Status, &p.StartDate, &p.EndDate, &p.ClosedAt,
 			&p.CreatedBy, &p.CreatedAt, &p.UpdatedAt,
 			&p.PrimaryPoslovodaID, &p.PrimaryPoslovodaName,
-			&assignmentCount,
+			&poslovodeJSON, &assignmentCount,
 		); err != nil {
 			return nil, fmt.Errorf("projects.List scan: %w", err)
 		}
 		p.AssignmentCount = int(assignmentCount)
+		if err := json.Unmarshal(poslovodeJSON, &p.Poslovode); err != nil {
+			p.Poslovode = []dto.PoslovodaRef{}
+		}
 		projects = append(projects, p)
 	}
 	return projects, rows.Err()
@@ -220,6 +252,7 @@ func (r *ProjectRepository) List(ctx context.Context, companyID string, filter P
 func (r *ProjectRepository) GetByID(ctx context.Context, companyID, id string) (*Project, error) {
 	var p Project
 	var assignmentCount, materialsCount, dailyReportsCount int64
+	var poslovodeJSON []byte
 
 	err := r.db.QueryRow(ctx, `
 		SELECT
@@ -238,6 +271,7 @@ func (r *ProjectRepository) GetByID(ctx context.Context, companyID, id string) (
 			p.updated_at,
 			`+poslovodaIDSubquery+` AS primary_poslovoda_id,
 			`+poslovodaNameSubquery+` AS primary_poslovoda_name,
+			`+poslovodeSubquery+` AS poslovode,
 			(SELECT COUNT(*) FROM project_assignments pac
 			 WHERE pac.project_id = p.id AND pac.active = true AND pac.company_id = p.company_id) AS assignment_count,
 			(SELECT COUNT(*) FROM project_materials pm
@@ -251,7 +285,7 @@ func (r *ProjectRepository) GetByID(ctx context.Context, companyID, id string) (
 		&p.Status, &p.StartDate, &p.EndDate, &p.ClosedAt,
 		&p.CreatedBy, &p.ClosedBy, &p.CreatedAt, &p.UpdatedAt,
 		&p.PrimaryPoslovodaID, &p.PrimaryPoslovodaName,
-		&assignmentCount, &materialsCount, &dailyReportsCount,
+		&poslovodeJSON, &assignmentCount, &materialsCount, &dailyReportsCount,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -263,6 +297,9 @@ func (r *ProjectRepository) GetByID(ctx context.Context, companyID, id string) (
 	p.AssignmentCount = int(assignmentCount)
 	p.MaterialsCount = int(materialsCount)
 	p.DailyReportsCount = int(dailyReportsCount)
+	if err := json.Unmarshal(poslovodeJSON, &p.Poslovode); err != nil {
+		p.Poslovode = []dto.PoslovodaRef{}
+	}
 	return &p, nil
 }
 
@@ -426,6 +463,17 @@ func (r *ProjectRepository) UpsertPoslovodaAssignment(ctx context.Context, tx pg
 	_, err := tx.Exec(ctx, poslovodaUpsertSQL, companyID, projectID, employeeID, assignedByUserID)
 	if err != nil {
 		return fmt.Errorf("projects.UpsertPoslovodaAssignment: %w", err)
+	}
+	return nil
+}
+
+func (r *ProjectRepository) DeactivatePoslavodaAssignment(ctx context.Context, tx pgx.Tx, companyID, projectID, employeeID string) error {
+	tag, err := tx.Exec(ctx, poslovodaDeactivateSingleSQL, projectID, companyID, employeeID)
+	if err != nil {
+		return fmt.Errorf("projects.DeactivatePoslovodaAssignment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

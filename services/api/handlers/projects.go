@@ -117,6 +117,21 @@ func (h *ProjectHandler) AssignPoslovoda(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Poslovođa assigned successfully"})
 }
 
+// ── RemovePslovoadaAssignment DELETE /api/projects/:id/poslavode/:employee_id ─
+
+func (h *ProjectHandler) RemovePslovoadaAssignment(c *gin.Context) {
+	u := appctx.GetAuthUser(c)
+	id := c.Param("id")
+	employeeID := c.Param("employee_id")
+
+	if err := h.svc.RemovePoslavodaAssignment(c.Request.Context(), u.CompanyID, u.UserID, c.ClientIP(), c.GetHeader("User-Agent"), id, employeeID); err != nil {
+		respondProjectError(c, err)
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
 // ── Close PATCH /api/projects/:id/close ──────────────────────────────────────
 
 func (h *ProjectHandler) Close(c *gin.Context) {
@@ -271,6 +286,8 @@ func respondProjectError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, services.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
+	case errors.Is(err, services.ErrAlreadyAssigned):
+		c.JSON(http.StatusConflict, gin.H{"error": "Employee is already assigned as poslovođa on this project"})
 	case errors.Is(err, services.ErrForbidden):
 		c.JSON(http.StatusForbidden, gin.H{"error": "Insufficient permissions"})
 	case errors.Is(err, services.ErrProjectNotDeletable):
