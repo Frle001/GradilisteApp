@@ -10,6 +10,16 @@ export interface Employee {
   created_at: string
 }
 
+// EmployeeSelectorItem is the minimal shape returned by GET /employees/selector.
+// No PII fields — suitable for use by all roles including radnik.
+export interface EmployeeSelectorItem {
+  id: string
+  first_name: string
+  last_name: string
+  role: string
+  active: boolean
+}
+
 export interface SupervisorRef {
   id: string
   first_name: string

@@ -149,6 +149,13 @@ func (s *EmployeeService) List(ctx context.Context, companyID, callerRole, calle
 		Active: f.Active,
 	}
 
+	// Poslovoda may only view their own supervised team.
+	// Emails and phone numbers in EmployeeListItem are legitimate for a direct supervisor to see,
+	// but exposing the full company directory to poslovoda violates least-privilege.
+	if callerRole == "poslovoda" && callerEmpID != "" {
+		repoFilter.SupervisorID = &callerEmpID
+	}
+
 	rows, err := s.empRepo.List(ctx, companyID, repoFilter)
 	if err != nil {
 		return nil, fmt.Errorf("list employees: %w", err)
@@ -157,6 +164,29 @@ func (s *EmployeeService) List(ctx context.Context, companyID, callerRole, calle
 	items := make([]dto.EmployeeListItem, 0, len(rows))
 	for _, e := range rows {
 		items = append(items, toListItem(e))
+	}
+	return items, nil
+}
+
+// ── Employee: Selector ────────────────────────────────────────────────────────
+
+// Selector returns a minimal list of active company employees for operational
+// dropdowns (e.g. the schedule matrix). No PII fields are included.
+func (s *EmployeeService) Selector(ctx context.Context, companyID string) ([]dto.EmployeeSelectorItem, error) {
+	active := true
+	rows, err := s.empRepo.List(ctx, companyID, repositories.EmployeeListFilter{Active: &active})
+	if err != nil {
+		return nil, fmt.Errorf("employee selector: %w", err)
+	}
+	items := make([]dto.EmployeeSelectorItem, 0, len(rows))
+	for _, e := range rows {
+		items = append(items, dto.EmployeeSelectorItem{
+			ID:        e.ID,
+			FirstName: e.FirstName,
+			LastName:  e.LastName,
+			Role:      e.Role,
+			Active:    e.Active,
+		})
 	}
 	return items, nil
 }

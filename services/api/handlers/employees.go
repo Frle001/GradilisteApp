@@ -49,6 +49,21 @@ func (h *EmployeeHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"employees": employees, "count": len(employees)})
 }
 
+// Selector GET /api/employees/selector
+// Returns a minimal employee list (id, first_name, last_name, role) for
+// operational dropdowns. All authenticated roles may call this endpoint.
+func (h *EmployeeHandler) Selector(c *gin.Context) {
+	u := appctx.GetAuthUser(c)
+
+	items, err := h.svc.Selector(c.Request.Context(), u.CompanyID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"employees": items, "count": len(items)})
+}
+
 // GetByID GET /api/employees/:id
 func (h *EmployeeHandler) GetByID(c *gin.Context) {
 	u := appctx.GetAuthUser(c)

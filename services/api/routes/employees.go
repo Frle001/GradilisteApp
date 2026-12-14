@@ -17,10 +17,18 @@ func RegisterEmployeeRoutes(
 	resetRoles := requireRoles("direktor", "inzenjer")
 	direktorOnly := requireRoles("direktor")
 
+	// readRoles: roles that may read the full employee directory (name, role, email, phone, supervisor).
+	// Radnik is intentionally excluded — they should use /employees/selector for operational use.
+	readRoles := requireRoles("direktor", "inzenjer", "administracija", "poslovoda")
+
 	employees := api.Group("/employees", authRequired)
 	{
-		employees.GET("", h.List)
-		employees.GET("/:id", h.GetByID)
+		// Selector: minimal fields (id, first_name, last_name, role) for operational dropdowns.
+		// All authenticated roles may access this — no PII fields are returned.
+		employees.GET("/selector", h.Selector)
+
+		employees.GET("", readRoles, h.List)
+		employees.GET("/:id", readRoles, h.GetByID)
 		employees.POST("", manageRoles, h.Create)
 		employees.PUT("/:id", manageRoles, h.Update)
 		employees.PATCH("/:id/deactivate", manageRoles, h.Deactivate)
@@ -28,7 +36,7 @@ func RegisterEmployeeRoutes(
 		employees.PATCH("/:id/reset-password", resetRoles, h.ResetPassword)
 		employees.DELETE("/:id", direktorOnly, h.HardDelete)
 
-		employees.GET("/:id/assets", h.ListAssets)
+		employees.GET("/:id/assets", readRoles, h.ListAssets)
 		employees.POST("/:id/assets", manageRoles, h.CreateAsset)
 		employees.PUT("/:id/assets/:asset_id", manageRoles, h.UpdateAsset)
 		employees.PATCH("/:id/assets/:asset_id/deactivate", manageRoles, h.DeactivateAsset)

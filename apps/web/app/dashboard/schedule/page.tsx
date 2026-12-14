@@ -10,7 +10,7 @@ import LoadingScreen from '@/components/ui/LoadingScreen'
 import apiClient from '@/lib/api-client'
 import { type Shift, type EmployeeForDate } from '@/lib/types/schedule'
 import { type ProjectListItem } from '@/lib/types/projects'
-import { type Employee, ROLE_LABELS } from '@/lib/types/employees'
+import { type EmployeeSelectorItem, ROLE_LABELS } from '@/lib/types/employees'
 
 // ── Date helpers ──────────────────────────────────────────────────────────
 
@@ -84,7 +84,7 @@ const DEFAULT_FORM: ShiftForm = { project_id: '', shift_date: '', notes: '' }
 function EmployeePicker({
   employees, availability, selected, onChange,
 }: {
-  employees: Employee[]
+  employees: EmployeeSelectorItem[]
   availability: Map<string, EmployeeForDate>
   selected: Set<string>
   onChange: (next: Set<string>) => void
@@ -604,7 +604,7 @@ export default function SchedulePage() {
   const [activeTab, setActiveTab] = useState<ViewTab>('calendar')
 
   const [shifts, setShifts] = useState<Shift[]>([])
-  const [allEmployees, setAllEmployees] = useState<Employee[]>([])
+  const [allEmployees, setAllEmployees] = useState<EmployeeSelectorItem[]>([])
   const [projects, setProjects] = useState<ProjectListItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -670,7 +670,9 @@ export default function SchedulePage() {
   useEffect(() => {
     if (!user) return
     apiClient.get('/projects?status=active').then(r => setProjects(r.data.projects ?? [])).catch(() => {})
-    apiClient.get('/employees?active=true').then(r => setAllEmployees(r.data.employees ?? [])).catch(() => {})
+    // Use /employees/selector — returns id, first_name, last_name, role only.
+    // This endpoint is accessible to all roles including radnik.
+    apiClient.get('/employees/selector').then(r => setAllEmployees(r.data.employees ?? [])).catch(() => {})
   }, [user])
 
   useEffect(() => {
