@@ -161,6 +161,29 @@ func (s *EmployeeService) List(ctx context.Context, companyID, callerRole, calle
 	return items, nil
 }
 
+// ── Employee: Selector ────────────────────────────────────────────────────────
+
+// Selector returns a minimal list of active company employees for operational
+// dropdowns (e.g. the schedule matrix). No PII fields are included.
+func (s *EmployeeService) Selector(ctx context.Context, companyID string) ([]dto.EmployeeSelectorItem, error) {
+	active := true
+	rows, err := s.empRepo.List(ctx, companyID, repositories.EmployeeListFilter{Active: &active})
+	if err != nil {
+		return nil, fmt.Errorf("employee selector: %w", err)
+	}
+	items := make([]dto.EmployeeSelectorItem, 0, len(rows))
+	for _, e := range rows {
+		items = append(items, dto.EmployeeSelectorItem{
+			ID:        e.ID,
+			FirstName: e.FirstName,
+			LastName:  e.LastName,
+			Role:      e.Role,
+			Active:    e.Active,
+		})
+	}
+	return items, nil
+}
+
 // ── Employee: GetByID ─────────────────────────────────────────────────────────
 
 func (s *EmployeeService) GetByID(ctx context.Context, companyID, callerRole, callerEmpID, id string) (*dto.EmployeeDetail, error) {

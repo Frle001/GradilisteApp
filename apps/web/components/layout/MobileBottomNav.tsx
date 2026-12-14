@@ -46,14 +46,14 @@ const navByRole: Record<string, NavItem[]> = {
   poslovoda: [
     { href: '/dashboard', label: 'Početna', Icon: Home, exact: true },
     { href: '/dashboard/schedule', label: 'Raspored', Icon: CalendarDays },
-    { href: '/dashboard/my-hours', label: 'Moji sati', Icon: Clock },
+    { href: '/dashboard/radni-sati', label: 'Moji sati', Icon: Clock },
     { href: '/dashboard/daily-reports', label: 'Izvještaji', Icon: FileText },
     { href: '/dashboard/gorivo', label: 'Gorivo', Icon: Droplets },
   ],
   radnik: [
     { href: '/dashboard', label: 'Početna', Icon: Home, exact: true },
     { href: '/dashboard/schedule', label: 'Raspored', Icon: CalendarDays },
-    { href: '/dashboard/my-hours', label: 'Moji sati', Icon: Clock },
+    { href: '/dashboard/radni-sati', label: 'Moji sati', Icon: Clock },
     { href: '/dashboard/r1', label: 'R1', Icon: Receipt },
     { href: '/dashboard/gorivo', label: 'Gorivo', Icon: Droplets },
   ],

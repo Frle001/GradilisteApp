@@ -4,6 +4,16 @@ import "time"
 
 // ── Employee responses ────────────────────────────────────────────────────────
 
+// EmployeeSelectorItem is a minimal representation for operational dropdowns.
+// It contains no PII — email, phone and supervisor fields are intentionally omitted.
+type EmployeeSelectorItem struct {
+	ID        string `json:"id"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Role      string `json:"role"`
+	Active    bool   `json:"active"`
+}
+
 type EmployeeListItem struct {
 	ID           string    `json:"id"`
 	FirstName    string    `json:"first_name"`

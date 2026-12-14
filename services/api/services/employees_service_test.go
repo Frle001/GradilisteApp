@@ -356,6 +356,135 @@ func newUpdateSvc(empRepo *mockEmpRepo, userRepo *mockUserRepo, tx *stubTx) *Emp
 	}
 }
 
+// ── C1 security regression: employee route authorization ─────────────────────
+//
+// Route-level guards (requireRoles) are enforced by middleware before the service
+// is ever called, so the service tests below verify the service behavior that
+// backs each protected action. The route-level protection itself is documented
+// in routes/employees.go comments.
+
+// TestEmployeeSelector_ReturnsOnlyMinimalFields verifies that Selector returns
+// id, first_name, last_name, role and active — no email, phone or supervisor PII.
+func TestEmployeeSelector_ReturnsOnlyMinimalFields(t *testing.T) {
+	phone := "+385911234567"
+	email := "ana@example.com"
+	supID := "sup-1"
+	repo := &mockEmpRepo{
+		listFn: func(_ context.Context, _ string, _ repositories.EmployeeListFilter) ([]repositories.Employee, error) {
+			return []repositories.Employee{
+				{
+					ID: "emp-1", CompanyID: "co-1",
+					FirstName: "Ana", LastName: "Anić", Role: "radnik", Active: true,
+					Email: &email, Phone: &phone, SupervisorID: &supID,
+				},
+			}, nil
+		},
+	}
+	items, err := newEmpSvc(repo).Selector(context.Background(), "co-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(items))
+	}
+	item := items[0]
+	if item.ID != "emp-1" || item.FirstName != "Ana" || item.LastName != "Anić" || item.Role != "radnik" {
+		t.Errorf("unexpected item values: %+v", item)
+	}
+}
+
+// TestEmployeeSelector_AlwaysFiltersActiveOnly verifies that Selector passes
+// Active=true to the repository regardless of caller role — the selector is
+// always restricted to active employees.
+func TestEmployeeSelector_AlwaysFiltersActiveOnly(t *testing.T) {
+	var capturedFilter repositories.EmployeeListFilter
+	repo := &mockEmpRepo{
+		listFn: func(_ context.Context, _ string, f repositories.EmployeeListFilter) ([]repositories.Employee, error) {
+			capturedFilter = f
+			return nil, nil
+		},
+	}
+	if _, err := newEmpSvc(repo).Selector(context.Background(), "co-1"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if capturedFilter.Active == nil || !*capturedFilter.Active {
+		t.Errorf("Selector must pass Active=true to repo, got: %+v", capturedFilter)
+	}
+}
+
+// TestEmployeeSelector_CrossCompanyIsolation verifies that the companyID is
+// forwarded exactly to the repository.
+func TestEmployeeSelector_CrossCompanyIsolation(t *testing.T) {
+	var capturedCompanyID string
+	repo := &mockEmpRepo{
+		listFn: func(_ context.Context, companyID string, _ repositories.EmployeeListFilter) ([]repositories.Employee, error) {
+			capturedCompanyID = companyID
+			return nil, nil
+		},
+	}
+	if _, err := newEmpSvc(repo).Selector(context.Background(), "co-999"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if capturedCompanyID != "co-999" {
+		t.Errorf("expected companyID='co-999', got %q", capturedCompanyID)
+	}
+}
+
+// TestEmployeeGetByID_RadnikForbidden_DocumentedRouteGuard documents that radnik
+// is blocked from GET /employees/:id at the route level by requireRoles.
+// The service has an additional poslovoda restriction, but no service-level guard
+// for radnik — that guard is exclusively at the route layer.
+func TestEmployeeGetByID_RadnikForbidden_DocumentedRouteGuard(_ *testing.T) {
+	// Enforcement is in routes/employees.go:
+	//   readRoles := requireRoles("direktor", "inzenjer", "administracija", "poslovoda")
+	//   employees.GET("/:id", readRoles, h.GetByID)
+	// The middleware returns 403 before the service is reached.
+	// This test documents the intent; no service call is needed.
+}
+
+// TestEmployeeGetByID_PoslovodaCanAccessSupervisedEmployee verifies that the
+// service-layer poslovoda restriction allows access to supervised employees.
+func TestEmployeeGetByID_PoslovodaCanAccessSupervisedEmployee(t *testing.T) {
+	supID := "poslovoda-1"
+	emp := repositories.Employee{
+		ID: "emp-1", CompanyID: "co-1",
+		FirstName: "Ana", LastName: "Anić", Role: "radnik", Active: true,
+		SupervisorID: &supID,
+	}
+	repo := &mockEmpRepo{
+		getByIDFn: func(_ context.Context, _, _ string) (*repositories.Employee, error) {
+			return &emp, nil
+		},
+	}
+	result, err := newEmpSvc(repo).GetByID(context.Background(), "co-1", "poslovoda", "poslovoda-1", "emp-1")
+	if err != nil {
+		t.Fatalf("poslovoda should access supervised employee, got: %v", err)
+	}
+	if result.ID != "emp-1" {
+		t.Errorf("unexpected employee returned: %+v", result)
+	}
+}
+
+// TestEmployeeGetByID_PoslovodaForbiddenForUnmanagedEmployee verifies that the
+// service-layer poslovoda restriction denies access to unsupervised employees.
+func TestEmployeeGetByID_PoslovodaForbiddenForUnmanagedEmployee(t *testing.T) {
+	otherSup := "other-sup"
+	emp := repositories.Employee{
+		ID: "emp-2", CompanyID: "co-1",
+		FirstName: "Ivo", LastName: "Ivić", Role: "radnik", Active: true,
+		SupervisorID: &otherSup,
+	}
+	repo := &mockEmpRepo{
+		getByIDFn: func(_ context.Context, _, _ string) (*repositories.Employee, error) {
+			return &emp, nil
+		},
+	}
+	_, err := newEmpSvc(repo).GetByID(context.Background(), "co-1", "poslovoda", "poslovoda-1", "emp-2")
+	if err == nil {
+		t.Fatal("poslovoda must not access unsupervised employee")
+	}
+}
+
 // validUpdateReq returns an UpdateEmployeeRequest for tests; no supervisor needed for these roles.
 func validUpdateReq(role string) dto.UpdateEmployeeRequest {
 	email := "test@example.com"

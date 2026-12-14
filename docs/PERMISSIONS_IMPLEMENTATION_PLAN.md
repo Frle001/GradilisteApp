@@ -1,0 +1,846 @@
+# Permission Management — Implementation Plan
+
+**Date:** 2026-12-14  
+**Status:** Planning — no implementation changes have been made  
+**Based on:** `PERMISSIONS_AUDIT.md` + Phase 1.1 architecture refinement
+
+---
+
+## 1. Architecture Decision: Simplified vs Four-Table Model
+
+### Original proposal (four tables)
+
+`permission_definitions` + `role_permission_policies` + `project_permission_grants` + `temp_permission_grants`
+
+### Alternative: Simplified model
+
+- **Permission catalogue**: a static Go `map[string]PermissionDef` — version-controlled, not a DB table
+- **Role defaults**: a `defaultRolePolicy map[string]map[string]bool` in Go code — encodes current behavior as constants
+- **Single overrides table**: `employee_permission_overrides` — covers company-wide, project-scoped, permanent, temporary, ALLOW, and DENY cases
+
+### Decision: **Simplified model**
+
+**Reasons:**
+
+1. **Security ceiling**: Storing role-level policies in a database table with a management UI creates a path to escalate all employees of a role at once. A bug in the UI or an insider threat could change the entire poslovoda policy in one click. Hardcoding defaults in Go means changes require a code review, build, and deploy — the existing security controls for the codebase.
+
+2. **Separation of concerns**: Role defaults are a system-wide policy that should change rarely and be reviewed carefully. Per-employee overrides are operational decisions made daily by managers. These warrant different controls.
+
+3. **Reduced attack surface**: One table is simpler to audit, test, and secure than four. The four-table model's `role_permission_policies` table is redundant if defaults live in code.
+
+4. **Meets all requirements**: The single `employee_permission_overrides` table covers project-scoped overrides, temporary grants, explicit denials, immediate revocation (via `revoked_at`), and audit trail (grantor, reason, timestamps).
+
+5. **Incrementally adoptable**: The Go `PermissionChecker` can wrap existing inline role checks one module at a time without touching the DB until a module is migrated.
+
+**Tradeoff accepted**: Role defaults cannot be changed at runtime without a deployment. This is acceptable and desirable — role changes are architectural decisions, not operational ones.
+
+---
+
+## 2. Approved Business Rules (B1–B4)
+
+Verbatim from the user directive:
+
+> **B1:** Poslovoda should eventually be restricted to assigned or explicitly authorized projects when creating daily reports.
+
+> **B2:** Poslovoda should eventually be restricted to assigned or explicitly authorized projects when submitting worker hours. Preserve existing radnik self-reporting behaviour until separately reviewed.
+
+> **B3:** Multiple poslovodas must be assignable to the same project. They must be able to have different operational permissions. Formal project assignment and individual permission grants must remain distinct concepts.
+
+> **B4:** Full employee enumeration should be restricted appropriately. However, investigate all existing consumers of employee endpoints before changing authorization. Preserve legitimate operational employee selectors using appropriately limited DTOs and scope.
+
+These are **target rules, not authorization to immediately change production behaviour**. See rollout phases below.
+
+---
+
+## 3. Permission Catalogue
+
+### Format
+
+`O` = Overridable (can be granted/revoked per employee via `employee_permission_overrides`)  
+`P` = Protected (enforced as a role ceiling; override attempts are rejected)
+
+### 3.1 Employee management
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `employees:list` | Global | ✅ | ✅ | ✅ | ✅ | ❌ | O | Service further restricts poslovoda to supervised employees |
+| `employees:view_detail` | Global | ✅ | ✅ | ✅ | ✅ | ❌ | O | Service restricts poslovoda to self + supervised |
+| `employees:create` | Global | ✅ | ✅ | ✅ | ❌ | ❌ | P | Never grant to poslovoda/radnik |
+| `employees:update` | Global | ✅ | ✅ | ✅ | ❌ | ❌ | P | Same |
+| `employees:deactivate` | Global | ✅ | ✅ | ✅ | ❌ | ❌ | P | Same |
+| `employees:delete` | Global | ✅ | ❌ | ❌ | ❌ | ❌ | P | Direktor only — never overridable |
+| `employees:reset_password` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | Never overridable |
+
+### 3.2 Projects
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `projects:list` | Global | ✅ | ✅ | ❌ | ✅ | ✅ | O | Poslovoda scoped to assigned projects |
+| `projects:view_detail` | Global | ✅ | ✅ | ❌ | ✅ | ✅ | O | Same scoping |
+| `projects:create` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | Could be granted to specific poslovoda |
+| `projects:update` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | Same |
+| `projects:close` | Global | ✅ | ❌ | ❌ | ❌ | ❌ | P | Direktor only |
+| `projects:delete` | Global | ✅ | ❌ | ❌ | ❌ | ❌ | P | Direktor only |
+| `projects:assign_poslovoda` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | Never overridable |
+| `projects:view_archive` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+
+### 3.3 Project materials
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `project_materials:list` | Project | ✅ | ✅ | ❌ | ✅ | ✅ | O | |
+| `project_materials:create` | Project | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+| `project_materials:update` | Project | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+| `project_materials:delete` | Project | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+| `project_materials:report_usage` | Project | ✅ | ✅ | ❌ | ✅ | ❌ | O | |
+| `project_materials:correct_qty` | Project | ✅ | ✅ | ❌ | ❌ | ❌ | P | Never grant to poslovoda/radnik — financial integrity |
+| `project_materials:view_corrections` | Project | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+
+### 3.4 Material purchases (Upis materijala) — first configurable module
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `material_purchases:create` | Project | ✅ | ✅ | ❌ | ⚠️ | ❌ | **O** | Poslovoda: assigned projects only (B1 target); overridable to grant on specific project |
+| `material_purchases:view_own` | Global | ✅ | ✅ | ❌ | ✅ | ❌ | O | |
+| `material_purchases:view_all` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | Grant to give poslovoda full purchase visibility |
+| `material_purchases:update` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+
+### 3.5 Daily reports (Dnevni izvještaji)
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `daily_reports:list` | Global | ✅ | ✅ | ✅ | ✅ | ❌ | O | Poslovoda scoped to own reports |
+| `daily_reports:view_detail` | Global | ✅ | ✅ | ✅ | ⚠️ | ❌ | O | Poslovoda: own only |
+| `daily_reports:create` | Project | ✅ | ✅ | ❌ | ⚠️ | ❌ | **O** | First configurable permission — target: restricted by project assignment (B1) |
+| `daily_reports:edit_own` | Global | ✅ | ✅ | ❌ | ✅ | ❌ | O | Only when not approved |
+| `daily_reports:edit_others` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | |
+| `daily_reports:approve` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | Could be granted to specific poslovoda for self-approval pilot |
+| `daily_reports:reject` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+
+### 3.6 Worker hours
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `worker_hours:submit` | Project | ❌ | ❌ | ❌ | ✅ | ✅ | O | B2 target: restrict poslovoda to assigned projects |
+| `worker_hours:view_own` | Global | ❌ | ❌ | ❌ | ✅ | ✅ | O | |
+| `worker_hours:view_all` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | O | |
+| `worker_hours:correct` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | |
+| `worker_hours:delete` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | |
+
+### 3.7 Financial permissions (protected)
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `finance:view_financials` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | Warehouse totals, analytics cost data — never overridable |
+| `finance:view_invoices` | Global | ✅ | ❌ | ✅ | ❌ | ❌ | P | |
+| `finance:manage_invoices` | Global | ✅ | ❌ | ✅ | ❌ | ❌ | P | |
+| `finance:view_analytics` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | Analytics access — never grant below inzenjer |
+
+### 3.8 Permission management system
+
+| Permission key | Scope | Direktor | Inženjer | Administracija | Poslovoda | Radnik | O/P | Notes |
+|----------------|-------|----------|----------|----------------|-----------|--------|-----|-------|
+| `permissions:manage` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | Grant/revoke overrides. Inženjer: cannot exceed own ceiling |
+| `permissions:view` | Global | ✅ | ✅ | ❌ | ❌ | ❌ | P | Read-only access to permission management UI |
+
+---
+
+## 4. Data Model
+
+### 4.1 `employee_permission_overrides` table
+
+```sql
+CREATE TABLE employee_permission_overrides (
+    id                   UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    company_id           UUID        NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    employee_id          UUID        NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    project_id           UUID        REFERENCES projects(id) ON DELETE CASCADE, -- NULL = company-wide
+    permission_key       TEXT        NOT NULL,
+    effect               TEXT        NOT NULL CHECK (effect IN ('allow', 'deny')),
+    valid_from           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at           TIMESTAMPTZ,                 -- NULL = permanent
+    granted_by_user_id   UUID        NOT NULL REFERENCES users(id),
+    reason               TEXT,
+    revoked_at           TIMESTAMPTZ,
+    revoked_by_user_id   UUID        REFERENCES users(id),
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    -- Prevent duplicate active overrides for same (employee, project, key)
+    -- NULL project_id is included in uniqueness (company-wide grants deduplicated separately)
+    CONSTRAINT uq_epo_active_project
+        UNIQUE (company_id, employee_id, project_id, permission_key)
+        WHERE revoked_at IS NULL,
+    CONSTRAINT uq_epo_active_global
+        UNIQUE (company_id, employee_id, permission_key)
+        WHERE revoked_at IS NULL AND project_id IS NULL,
+
+    CONSTRAINT chk_valid_range CHECK (expires_at IS NULL OR expires_at > valid_from),
+    CONSTRAINT chk_revocation CHECK (
+        (revoked_at IS NULL) = (revoked_by_user_id IS NULL)
+    )
+);
+
+-- Primary lookup index: permission check for a specific employee + permission
+CREATE INDEX idx_epo_lookup ON employee_permission_overrides
+    (company_id, employee_id, permission_key)
+    WHERE revoked_at IS NULL;
+
+-- Project-scoped lookup
+CREATE INDEX idx_epo_project_lookup ON employee_permission_overrides
+    (company_id, project_id, employee_id)
+    WHERE revoked_at IS NULL AND project_id IS NOT NULL;
+
+-- Management UI: list overrides for an employee
+CREATE INDEX idx_epo_employee ON employee_permission_overrides
+    (company_id, employee_id, created_at DESC);
+```
+
+### 4.2 ER overview
+
+```
+companies ─────── employee_permission_overrides ──── employees
+                           │
+                           ├── projects (project_id nullable)
+                           ├── users (granted_by_user_id)
+                           └── users (revoked_by_user_id)
+```
+
+The table reuses the existing `companies`, `employees`, `projects`, and `users` tables. No new FK targets.
+
+### 4.3 Audit trail
+
+No separate permissions audit table is needed. Use the existing `audit_logs` table (which has `company_id`, `user_id`, `employee_id`, `action`, `entity_type`, `entity_id`, `old_data`, `new_data`).
+
+Add the following `action` values to the vocabulary:
+- `permission.grant` — override created
+- `permission.revoke` — override revoked
+- `permission.expired` — logged at resolution time when an expired override is bypassed (lazy, no background job)
+
+---
+
+## 5. Resolution Algorithm
+
+### Pseudocode
+
+```
+func Can(ctx, actor Actor, action string, resource Resource) bool {
+
+    // Step 1: Authentication and active status
+    if !actor.IsAuthenticated() { return false }
+    if !actor.Employee.Active   { return false }
+
+    // Step 2: Company isolation
+    if actor.CompanyID != resource.CompanyID { return false }
+
+    // Step 3: Protected role ceilings
+    // Some permissions can never be granted below their ceiling role,
+    // regardless of overrides. Check the catalogue.
+    if IsProtected(action) {
+        return roleHasPermissionByDefault(actor.Role, action)
+    }
+
+    // Step 4: Non-overridable business rules
+    // e.g., material quantity correction always requires direktor/inzenjer
+    if IsNonOverridableRule(action, resource) {
+        return roleHasPermissionByDefault(actor.Role, action)
+    }
+
+    // Step 5: Explicit DENY overrides
+    // Project-scoped first (more specific), then company-wide
+    if resource.ProjectID != "" {
+        deny := lookupOverride(actor, resource.ProjectID, action, "deny")
+        if deny != nil && isActive(deny) { return false }
+    }
+    globalDeny := lookupOverride(actor, nil, action, "deny")
+    if globalDeny != nil && isActive(globalDeny) { return false }
+
+    // Step 6: Explicit ALLOW overrides
+    // Project-scoped first (more specific), then company-wide
+    if resource.ProjectID != "" {
+        allow := lookupOverride(actor, resource.ProjectID, action, "allow")
+        if allow != nil && isActive(allow) { return true }
+    }
+    globalAllow := lookupOverride(actor, nil, action, "allow")
+    if globalAllow != nil && isActive(globalAllow) { return true }
+
+    // Step 7: Role defaults
+    return roleHasPermissionByDefault(actor.Role, action)
+
+    // Step 8: Implicit deny-by-default (if roleHasPermissionByDefault returns false)
+}
+
+func isActive(override Override) bool {
+    if override.RevokedAt != nil { return false }
+    if override.ExpiresAt != nil && override.ExpiresAt.Before(now()) { return false }
+    if override.ValidFrom.After(now()) { return false }
+    return true
+}
+```
+
+### Rules for edge cases
+
+**Overlapping project-scoped and company-wide overrides:** More specific wins. A project-scoped DENY beats a company-wide ALLOW. A project-scoped ALLOW beats a company-wide DENY. Resolution order in step 5/6 above enforces this.
+
+**Race conditions and concurrent changes:** When a permission override is created or revoked, the backend increments `auth_version` for the affected employee (the same mechanism used for password changes). The next request by that employee will fail the `auth_version` check in `AuthRequired` middleware, forcing a session re-verification via `/auth/me`. This ensures immediate revocation propagation.
+
+**Temporary expiration:** Evaluated at request time by `isActive()`. No background job required. Expired overrides remain in the table as historical records. The partial index on the lookup index excludes them from hot reads.
+
+**Role changes:** When an employee's role changes (via `employees.Update`), the new role defaults apply immediately on the next request. Existing permission overrides remain until explicitly revoked — a role change does not auto-revoke overrides. This is intentional: an operator may grant a poslovoda the `material_purchases:create` permission on a specific project; if they are promoted to inzenjer, that override is now redundant but harmless (they have it by default). If they are demoted, the override provides continuity without the system auto-revoking — the manager must explicitly revoke it.
+
+**Inženjer ceiling enforcement:** The catalogue marks certain permissions as `P` (Protected). The `PermissionChecker` enforces that any `permissions:manage` call from an inženjer cannot create an override for a Protected permission. This is a service-layer check, not a DB constraint.
+
+---
+
+## 6. API Contract
+
+### 6.1 List overrides for an employee
+
+```
+GET /api/employees/:id/permissions
+Authorization: Bearer <token>
+Requires: permissions:view or permissions:manage
+
+Response 200:
+{
+  "effective": [
+    {
+      "permission_key": "material_purchases:create",
+      "source": "override",         // "role_default" | "override"
+      "effect": "allow",
+      "project_id": "uuid",         // null if company-wide
+      "project_name": "Hala A",     // null if company-wide
+      "expires_at": null,
+      "granted_by": { "id": "uuid", "name": "Marko Marić" },
+      "reason": "Zamjena za Petra",
+      "override_id": "uuid"
+    },
+    {
+      "permission_key": "daily_reports:create",
+      "source": "role_default",
+      "effect": "allow",
+      "project_id": null,
+      "expires_at": null,
+      "granted_by": null,
+      "override_id": null
+    }
+  ],
+  "overrides": [ /* raw list of active override rows */ ]
+}
+```
+
+### 6.2 Grant a permission override
+
+```
+POST /api/employees/:id/permissions
+Authorization: Bearer <token>
+Requires: permissions:manage
+
+Body:
+{
+  "permission_key": "material_purchases:create",
+  "effect": "allow",
+  "project_id": "uuid",         // optional — omit for company-wide
+  "expires_at": "2027-03-31T23:59:59Z",  // optional
+  "reason": "Zamjena za bolesnog kolegu"
+}
+
+Response 201:
+{ "override_id": "uuid", "effective_from": "2026-12-14T10:00:00Z" }
+
+Errors:
+  400 — permission_key not in catalogue
+  403 — caller lacks permissions:manage, or attempting to grant a Protected permission
+  409 — active override already exists for this (employee, project, key) combination
+```
+
+### 6.3 Revoke a permission override
+
+```
+DELETE /api/employees/:id/permissions/:override_id
+Authorization: Bearer <token>
+Requires: permissions:manage
+
+Response 204
+
+Errors:
+  404 — override not found or already revoked
+  403 — caller lacks permissions:manage
+```
+
+### 6.4 List overrides for a project
+
+```
+GET /api/projects/:id/permissions
+Authorization: Bearer <token>
+Requires: permissions:manage
+
+Response 200:
+{
+  "grants": [
+    {
+      "employee_id": "uuid",
+      "employee_name": "Ana Kovač",
+      "permission_key": "daily_reports:create",
+      "effect": "allow",
+      "expires_at": "2027-01-31T23:59:59Z",
+      "granted_by": { "id": "uuid", "name": "Marko Marić" },
+      "override_id": "uuid"
+    }
+  ]
+}
+```
+
+### 6.5 Check effective permission (internal/debugging)
+
+```
+GET /api/employees/:id/permissions/check?permission=material_purchases:create&project_id=uuid
+Authorization: Bearer <token>
+Requires: permissions:manage
+
+Response 200:
+{
+  "allowed": true,
+  "reason": "project_allow_override",  // role_default | project_allow_override | company_allow_override | project_deny | company_deny | protected_ceiling | no_match
+  "override_id": "uuid"               // present if resolved via override
+}
+```
+
+---
+
+## 7. Rollout Plan
+
+### Phase 1.1 — Security gap fixes (no new architecture)
+
+**Goal:** Fix the two confirmed security gaps and one stale navigation link.  
+**Effort:** ~1 day  
+**Risk:** Very low — additive changes only  
+**Status:** ✅ COMPLETE — branch `feat/permissions-phase-1-security`
+
+| Task | File | Change | Status |
+|------|------|--------|--------|
+| C1: Add `RequireRoles` to employee GET routes | `services/api/routes/employees.go` | Added `readRoles` guard to `GET ""`, `GET "/:id"`, `GET "/:id/assets"`; radnik excluded | ✅ Done |
+| C1 (additive): New `/employees/selector` endpoint | `routes/employees.go`, `handlers/employees.go`, `services/employees.go`, `dto/employees.go` | Minimal DTO (no PII), active-only filter, all authenticated roles may call | ✅ Done |
+| M3: Fix stale "Moji sati" nav URL | `apps/web/components/layout/MobileBottomNav.tsx` | Changed `/dashboard/my-hours` → `/dashboard/radni-sati` for poslovoda and radnik | ✅ Done |
+| B5 (Task C): Confirm R1 route-level restriction | `services/api/routes/finance.go` | Already implemented — `r1Write` group excludes administracija with explicit comment; no code change needed | ✅ Confirmed |
+| C2 (optional): Add session indicator cookie | `services/api/handlers/auth_handler.go` + `apps/web/middleware.ts` | On login, set `gradiliste_authed=1` cookie; middleware.ts redirects unauthenticated requests | Deferred |
+
+**Rollback:** Revert the five modified backend files and three frontend files. Zero DB changes.
+
+---
+
+### Phase 1.2 — Multi-poslovoda support
+
+**Goal:** Allow multiple poslovodas per project (B3).  
+**Effort:** ~3–4 days  
+**Risk:** Medium — changes project assignment semantics; requires UI work  
+**Feature flag:** `MULTI_POSLOVODA_ENABLED`
+
+**No DB migration required.** The existing schema already supports multiple poslovoda rows per project.
+
+#### Backend changes
+
+1. **`services/projects.go:213` — `AssignPoslovoda`**: When `MULTI_POSLOVODA_ENABLED`, skip `DeactivatePoslovodaAssignments`. Add a `mode` parameter or separate `AddPoslovoda`/`RemovePoslovoda` service functions.
+
+2. **New API endpoints** (behind feature flag):
+   ```
+   POST   /api/projects/:id/poslovode           — add poslovoda to project
+   DELETE /api/projects/:id/poslovode/:emp_id   — remove poslovoda from project
+   ```
+   The existing `PATCH /projects/:id/assign-poslovoda` behavior remains for backwards compatibility (replace semantics when flag is off).
+
+3. **Daily reports `GetFormData`** (`services/daily_reports_service.go:286`): When B1 is enforced, `GetActiveProjects` must filter by any active poslovoda assignment for the caller (not just `role_on_project = 'poslovoda' AND employee_id = $1`, but `EXISTS (SELECT 1 FROM project_assignments WHERE ...)`). This change is coupled to B1 enforcement.
+
+4. **Material purchases `GetFormProjects`** (`repositories/material_purchases_repository.go`): Already correctly uses `JOIN project_assignments pa ON ... AND pa.role_on_project = 'poslovoda' AND pa.employee_id = ...` — works unchanged with multiple poslovodas.
+
+#### Frontend changes
+
+1. `apps/web/app/dashboard/projects/[id]/page.tsx` — Show list of assigned poslovodas, not single value
+2. Project assignment UI — Add/remove buttons instead of single-select dropdown
+3. `apps/web/components/layout/MobileBottomNav.tsx` — No change (shows own hours regardless)
+
+#### Impact matrix
+
+| Module | Change needed | Risk |
+|--------|--------------|------|
+| `AssignPoslovoda` service | Conditional skip of deactivation | Low |
+| Project list/detail API | `primary_poslovoda` already LIMIT 1 — no change | None |
+| Archive summary | Already returns list of all poslovodas | None |
+| Schedule | No poslovoda references | None |
+| Daily reports | No change until B1 is enforced | None |
+| Worker hours | No change until B2 is enforced | None |
+| Material purchases | Works with multi-poslovoda already | None |
+| Frontend project detail | UI update required | Medium |
+
+**Rollback:** Disable feature flag. No DB cleanup needed.
+
+---
+
+### Phase 2 — Permission engine foundation
+
+**Goal:** Introduce the centralized `PermissionChecker` and migrate material purchases as the first module.  
+**Effort:** ~5–6 days  
+**Risk:** Medium — first structural change to authorization; mitigated by feature flag
+
+#### Step 2.1: DB migration
+
+One migration file adding `employee_permission_overrides` (see Section 4.1 DDL).
+
+#### Step 2.2: Go `PermissionChecker` interface
+
+```go
+// pkg/permissions/checker.go
+
+type Actor struct {
+    CompanyID  string
+    EmployeeID string
+    Role       string
+}
+
+type Resource struct {
+    CompanyID string
+    ProjectID string  // empty for global checks
+}
+
+type PermissionChecker interface {
+    Can(ctx context.Context, actor Actor, permission string, resource Resource) (bool, error)
+}
+```
+
+Implementation (`DefaultChecker`):
+- Loads override rows for `(company_id, employee_id)` from `employee_permission_overrides` with a single query (cached per request via context, not application-level cache)
+- Applies resolution algorithm from Section 5
+- Uses in-memory `defaultRolePolicy` map for role defaults
+
+#### Step 2.3: Default role policy (Go constants)
+
+```go
+var defaultRolePolicy = map[string]map[string]bool{
+    "direktor": {
+        "material_purchases:create":  true,
+        "material_purchases:view_all": true,
+        "daily_reports:create":        true,
+        "daily_reports:approve":       true,
+        // ...
+    },
+    "poslovoda": {
+        "material_purchases:create":   true,  // scoped by assignment, enforced separately
+        "material_purchases:view_own": true,
+        "daily_reports:create":        true,  // B1 target: enforce assignment after Phase 2
+        // ...
+    },
+    // etc.
+}
+```
+
+The map encodes the current `PERMISSIONS_AUDIT.md` matrix. It is the source of truth for defaults.
+
+#### Step 2.4: Migrate material purchases (proof-of-concept)
+
+Replace inline role check in `material_purchases_service.go` with `checker.Can(ctx, actor, "material_purchases:create", resource)`.
+
+This change is feature-parity — behavior is unchanged until an override row exists. This validates the engine end-to-end without changing access for any user.
+
+#### Step 2.5: Tests
+
+Table-driven tests: for each row in the permission catalogue × 5 roles, assert `Can()` matches the matrix. Additionally: test that a project-scoped ALLOW overrides a role default of false; that a DENY beats an ALLOW; that an expired override is not applied.
+
+**Rollback:** Remove the `employee_permission_overrides` table migration and revert material purchases service to inline check.
+
+---
+
+### Phase 3 — Management UI (Upravljanje ovlastima)
+
+**Goal:** Give direktor (and inženjer within their ceiling) a UI to grant and revoke permission overrides.  
+**Effort:** ~5–6 days  
+**Risk:** Low — additive UI; backend engine already tested
+
+See Section 8 for detailed screen design.
+
+#### API endpoints needed (all require `permissions:manage`)
+
+```
+GET    /api/employees/:id/permissions
+POST   /api/employees/:id/permissions
+DELETE /api/employees/:id/permissions/:override_id
+GET    /api/projects/:id/permissions
+GET    /api/employees/:id/permissions/check
+```
+
+---
+
+### Phase 4 — B1: Restrict daily reports by project assignment
+
+**Goal:** Enforce that poslovoda can only create daily reports for assigned (or explicitly overridden) projects.  
+**Effort:** ~2 days  
+**Risk:** Medium — changes existing behavior; requires careful rollout
+
+**Prerequisites:** Phase 2 complete, Phase 1.2 (multi-poslovoda) complete or in parallel.
+
+Changes:
+1. `daily_reports_service.go:GetFormData` — for poslovoda, filter `GetActiveProjects` to only projects where the caller has an active assignment OR a `daily_reports:create` project-scoped override
+2. `daily_reports_service.go:Create` — call `checker.Can(ctx, actor, "daily_reports:create", Resource{ProjectID: req.ProjectID})` which will evaluate project assignment as the role-default mechanism
+3. Frontend — no change needed; the form dropdown will now only show authorized projects
+
+**Migration path for existing data:** No data changes. Existing reports are unaffected. Only new report creation is restricted.
+
+**Rollback:** Revert the two service changes. No DB changes.
+
+---
+
+### Phase 5 — B2: Restrict worker hours by project assignment
+
+**Goal:** Poslovoda restricted to assigned projects for worker hours submission. Radnik self-reporting preserved.  
+**Effort:** ~1–2 days  
+**Risk:** Low — same pattern as Phase 4
+
+Changes:
+1. `worker_hours_service.go:Submit` — for poslovoda, check `checker.Can(ctx, actor, "worker_hours:submit", Resource{ProjectID: req.ProjectID})`
+2. Project selector in worker hours form — filter by assignment for poslovoda
+
+---
+
+### Phase 6 — Extend to remaining modules
+
+Order of priority (based on audit findings):
+
+1. **Employee list** — migrate `employees:list` check (simplest; gap is already fixed in Phase 1.1)
+2. **Warehouse** — `finance:view_financials` (current code already enforces this via `canSeeFinancials`; migrate to checker)
+3. **R1** — reconcile route vs service layer inconsistency for administracija (B5 decision needed)
+4. **Management hours**, **Schedule**, **Documentation**, **Company assets** — straightforward migrations with no behavior change
+
+---
+
+## 8. Management UI — Upravljanje ovlastima
+
+### Integration point
+
+Nested under Zaposlenici: existing employee detail page gets a new **"Ovlasti"** tab.
+
+```
+/dashboard/zaposlenici/[id]
+  → /dashboard/zaposlenici/[id]/pregled      (existing — employee detail)
+  → /dashboard/zaposlenici/[id]/ovlasti      (new — permission management)
+
+/dashboard/projekti/[id]
+  → ...existing tabs...
+  → /dashboard/projekti/[id]/ovlasti         (new — project permission map)
+```
+
+Visible to: `direktor` (full read/write); `inzenjer` (read/write within ceiling); others: not shown.
+
+### Screen 1 — Employee permissions (`/zaposlenici/[id]/ovlasti`)
+
+**Croatian label:** Ovlasti zaposlenika
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Ana Kovač — Poslovoda                        [Dodaj ovlast] │
+├─────────────────────────────────────────────────────────────┤
+│  EFEKTIVNE OVLASTI                                           │
+│                                                              │
+│  ┌────────────────────────────┬──────────┬──────────────┐   │
+│  │ Ovlast                     │ Izvor    │ Vrijedi do   │   │
+│  ├────────────────────────────┼──────────┼──────────────┤   │
+│  │ Upis materijala: kreiranje │ Zadana   │ —            │   │
+│  │   ↳ Projekt: Hala A        │ Ovlast ↓ │ 31.01.2027.  │   │  ← project-scoped override
+│  │ Dnevni izvještaj: kreiranje│ Zadana   │ —            │   │
+│  │ Dnevni izvještaj: odobrenje│ Ovlast ↓ │ —            │   │  ← company-wide override
+│  └────────────────────────────┴──────────┴──────────────┘   │
+│                                                              │
+│  AKTIVNE IZMJENE                                             │
+│  [tablica aktivnih override-a s gumbom Opozovi]              │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**Izvor** (source) values: `Zadana uloga` | `Odobrena ovlast ↑` | `Odbijena ovlast ↓`
+
+### Screen 2 — Add permission dialog
+
+**Croatian label:** Dodaj ovlast
+
+Fields:
+- **Zaposleniku:** [pre-filled from context]
+- **Ovlast:** select from permission catalogue (Croatian labels)
+- **Efekt:** Odobri / Odbij (Allow / Deny radio)
+- **Projekt:** dropdown (optional — leave empty for company-wide)
+- **Vrijedi do:** date picker (optional — leave empty for permanent)
+- **Razlog:** textarea (optional but encouraged)
+
+Validation: Protected permissions are disabled in the dropdown (shown greyed out with tooltip "Zaštićena ovlast — nije moguće dodijeliti").
+
+For inženjer callers: permissions above their own ceiling are disabled.
+
+### Screen 3 — Project permission map (`/projekti/[id]/ovlasti`)
+
+**Croatian label:** Ovlasti na projektu
+
+Shows all employees with any project-specific override for this project. Columns: Zaposlenik | Ovlast | Efekt | Vrijedi do | Dodijelio | [Opozovi].
+
+Add button opens the same dialog pre-filled with this project.
+
+### Screen 4 — Temporary grants overview
+
+Accessible from the main Zaposlenici list as a sub-page: `/dashboard/zaposlenici/ovlasti`.
+
+Shows all active overrides across all employees, sorted by `expires_at ASC` (soonest expiring first). Visual countdown badge for overrides expiring within 7 days. One-click revoke.
+
+### Croatian UI labels for permission keys
+
+| Permission key | Croatian label |
+|----------------|---------------|
+| `employees:list` | Popis zaposlenika |
+| `employees:view_detail` | Pregled profila zaposlenika |
+| `employees:create` | Dodavanje zaposlenika |
+| `employees:update` | Uređivanje zaposlenika |
+| `employees:delete` | Trajno brisanje zaposlenika |
+| `projects:list` | Popis projekata |
+| `projects:create` | Kreiranje projekata |
+| `projects:update` | Uređivanje projekata |
+| `projects:close` | Zatvaranje projekata |
+| `projects:assign_poslovoda` | Dodjela poslovođe |
+| `material_purchases:create` | Upis materijala: kreiranje |
+| `material_purchases:view_own` | Upis materijala: pregled vlastitih |
+| `material_purchases:view_all` | Upis materijala: pregled svih |
+| `daily_reports:create` | Dnevni izvještaj: kreiranje |
+| `daily_reports:approve` | Dnevni izvještaj: odobrenje |
+| `daily_reports:reject` | Dnevni izvještaj: odbijanje |
+| `worker_hours:submit` | Radni sati: unos |
+| `worker_hours:view_all` | Radni sati: pregled svih |
+| `finance:view_financials` | Financije: pregled iznosa |
+| `finance:view_invoices` | Računi: pregled |
+| `permissions:manage` | Upravljanje ovlastima |
+| `permissions:view` | Pregled ovlasti |
+
+### How effective permissions are displayed
+
+Each row shows:
+- **Izvor:** `Zadana uloga` (grey chip) or `Odobrena ovlast` (green chip) or `Odbijena ovlast` (red chip)
+- Hovering a non-default row shows grantor, reason, and grant date as a tooltip
+- Temporary permissions show a clock icon and "Vrijedi do: 31.01.2027." in orange when expiring within 30 days, red when within 7 days
+
+---
+
+## 9. Outstanding Decisions B5–B10
+
+### B5 — Should administracija be able to create R1 receipts?
+
+**Resolution (Phase 1.1 Task C):** ✅ Already correctly implemented. `routes/finance.go` uses two separate route groups: `r1Write` (without administracija) for `POST /r1`, and `r1Read` (with administracija) for `GET /r1`. The comment in the file explicitly says "R1 create: administracija FORBIDDEN". The service-level `requireR1CreateAccess` check is preserved as defense-in-depth. Option B was already the implementation — no code change was needed.
+
+**Previous analysis (kept for reference):**
+
+**Current behavior:** Route `POST /r1` includes administracija in the allowed roles group, but `services/finance_service.go` explicitly blocks administracija from creating R1s (`requireR1CreateAccess` check).
+
+**Available options:**
+- **A: Keep block at service only** (current) — administracija cannot create R1; route and service are inconsistent
+- **B: Move block to route level** ✅ — `r1Write` group excludes administracija; inconsistency resolved; no behavior change
+- **C: Allow administracija to create R1** — remove service block; they already handle invoices
+
+**Consequence of C:** Administracija could create R1 work orders, potentially on behalf of employees. Requires decision on what ProjectID/employee-ownership rules apply.
+
+---
+
+### B6 — Should there be per-device session revocation?
+
+**Current behavior:** Only a password change invalidates all sessions (via `auth_version` increment). There is no per-device or per-token logout that revokes other sessions.
+
+**Available options:**
+- **A: Keep current** — `auth_version` revokes all sessions on password change; logout only clears local storage
+- **B: Per-device refresh token revocation** — `DELETE /auth/sessions/:token_id`; individual refresh tokens can be invalidated; list of active sessions visible
+- **C: Session list UI** — show all active sessions in account settings with individual revoke buttons
+
+**Recommended default:** Option A for now. The permission override immediate-revocation mechanism (auth_version bump on permission change) adds a new revocation path without full per-device tracking. Option B/C is a separate security improvement, not a prerequisite.
+
+**Consequence of staying with A:** A stolen refresh token is valid until expiry (30 days) unless the user changes their password. A stolen access token is valid until expiry (typically minutes).
+
+---
+
+### B7 — Who can manage the permission system?
+
+**Current behavior:** N/A — no permission system exists yet.
+
+**Available options:**
+- **A: Direktor only** — only direktor role can grant/revoke overrides
+- **B: Direktor + inženjer (read/write, with ceiling)** — inženjer can manage overrides but cannot grant permissions above their own capability ceiling; cannot modify director-level accounts
+- **C: Configurable per company** — a `permissions:manage` meta-permission, itself overridable
+
+**Recommended default:** Option B. Inženjer already has significant management capabilities (can reset passwords, manage employees). Allowing them to manage operational permission overrides within their ceiling is consistent with their role. The ceiling constraint prevents privilege escalation.
+
+**Consequence of A:** Direktor becomes a bottleneck for all permission operations. For companies with many projects or frequent field changes, this creates friction.
+
+**Consequence of C:** Defers the decision and adds complexity. Not recommended for the initial implementation.
+
+---
+
+### B8 — Maximum duration for temporary permission grants?
+
+**Current behavior:** N/A.
+
+**Available options:**
+- **A: No maximum** — permanent grants allowed, temporary up to any date
+- **B: Configurable maximum** — a system constant (e.g. 90 days) enforceable at the API
+- **C: Per-permission-type maximum** — financial permissions limited to 30 days; operational permissions up to 365 days
+
+**Recommended default:** Option B with 365 days as the initial maximum. This prevents grants set far into the future that may outlast the business relationship. The 365-day limit covers contractor engagements without being restrictive for multi-year projects.
+
+**Consequence of no limit:** A "temporary" grant could be set to 2099, effectively becoming permanent but without audit clarity. Using permanent grants (`expires_at = NULL`) is cleaner and more explicit.
+
+---
+
+### B9 — Should inženjer have access to invoices (racuni)?
+
+**Current behavior:** `GET /racuni` and related endpoints require `direktor` or `administracija`. Inženjer is excluded.
+
+**Available options:**
+- **A: Keep exclusion** — inženjer does not see company invoices
+- **B: Allow read-only** — inženjer can view invoices but not create/update/delete
+- **C: Full access** — inženjer has same access as direktor
+
+**Recommended default:** Confirm intention with business stakeholder. If inženjer needs invoice data for project cost analysis, Option B is appropriate. If invoice management is strictly financial/administrative, Option A is correct.
+
+**Consequence of A:** Inženjer cannot cross-reference project costs against invoices without asking administracija.
+
+---
+
+### B10 — Should administracija be able to approve/reject daily reports?
+
+**Current behavior:** Approval and rejection require `direktor` or `inzenjer`. Administracija is excluded.
+
+**Available options:**
+- **A: Keep exclusion** — approval requires technical authority (direktor/inzenjer)
+- **B: Allow administracija to approve** — administrative closure of reports
+- **C: Configurable via permission override** — default no, but overridable
+
+**Recommended default:** Confirm with business. Approving a daily report typically implies technical review of work performed. Administracija reviewing administrative completeness (attendance, hours) is different from engineering approval. If both types of approval are needed, a two-stage approval flow would be a separate feature.
+
+**Consequence of B:** Administracija could approve reports without technical review, potentially allowing incomplete work to pass audit.
+
+---
+
+## 10. Revised Effort Estimate
+
+| Phase | Scope | Backend | Frontend | Testing | Total |
+|-------|-------|---------|----------|---------|-------|
+| 1.1 — Security gap fixes | C1, M3, optional C2 | 0.5 day | 0.5 day | 0.25 day | **~1.25 days** |
+| 1.2 — Multi-poslovoda | Service + API + UI | 1.5 days | 1.5 days | 0.5 day | **~3.5 days** |
+| 2 — Permission engine + material purchases | DB, Go interface, first migration | 3 days | — | 1.5 days | **~4.5 days** |
+| 3 — Management UI | 4 screens + API | 1.5 days | 4 days | 1 day | **~6.5 days** |
+| 4 — B1: Daily reports assignment | Service change | 1 day | 0.5 day | 0.5 day | **~2 days** |
+| 5 — B2: Worker hours assignment | Service change | 0.5 day | 0.5 day | 0.25 day | **~1.25 days** |
+| 6 — Remaining modules | Gradual migration | 2 days | 1 day | 1 day | **~4 days** |
+| **Total** | | **10 days** | **8 days** | **5 days** | **~23 days** |
+
+**Risk multipliers:**
+- B5–B10 decisions unresolved: add ~10% if any require non-trivial backend changes
+- Multi-poslovoda UI complexity: +1 day if project assignment page needs significant redesign
+- Phase 2 permission engine integration risk: +1 day if inline role checks are more interleaved than anticipated
+- B1/B2 rollout (phases 4–5): requires careful coordination with active poslovoda users to avoid surprising permission denials; plan a communication step before deploying
+
+**Recommended first sprint (1 week):**
+1. Phase 1.1 — fix C1 (employee route guard) and M3 (stale URL) — 1 day
+2. Resolve B5, B7, B8, B9, B10 decisions — precondition for further work
+3. Begin Phase 1.2 (multi-poslovoda) on a feature branch — 3 days
+4. Write DB migration for `employee_permission_overrides` and baseline tests — 1 day
+
+---
+
+*Plan produced by read-only code analysis (initial version). Phase 1.1 implementation completed on branch `feat/permissions-phase-1-security` — see git history for diff. No migrations were run.*
