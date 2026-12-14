@@ -212,7 +212,7 @@ func (s *ProjectService) AssignPoslovoda(ctx context.Context, companyID, callerU
 	}
 
 	// Check after acquiring lock — sees committed state under READ COMMITTED.
-	alreadyAssigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslovodaID, "poslavoda")
+	alreadyAssigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslovodaID, "poslovoda")
 	if err != nil {
 		return fmt.Errorf("check assignment: %w", err)
 	}
@@ -251,7 +251,7 @@ func (s *ProjectService) RemovePoslavodaAssignment(ctx context.Context, companyI
 		return fmt.Errorf("remove poslavoda: %w", err)
 	}
 
-	assigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslavodaID, "poslavoda")
+	assigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslavodaID, "poslovoda")
 	if err != nil {
 		return fmt.Errorf("check assignment: %w", err)
 	}

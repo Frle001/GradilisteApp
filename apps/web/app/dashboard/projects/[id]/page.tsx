@@ -113,9 +113,9 @@ export default function ProjectDetailPage() {
     } catch (err: unknown) {
       const e = err as { response?: { data?: { error?: string }; status?: number } }
       if (e?.response?.status === 409) {
-        setPslovoadaActionError('Taj zaposlenik je već dodijeljen kao pcslovođa.')
+        setPslovoadaActionError('Taj zaposlenik je već dodijeljen kao poslovođa.')
       } else {
-        setPslovoadaActionError(e?.response?.data?.error ?? 'Greška pri dodjeli pcslovođe.')
+        setPslovoadaActionError(e?.response?.data?.error ?? 'Greška pri dodjeli poslovođe.')
       }
     } finally {
       setPslovoadaLoading(false)
@@ -123,7 +123,7 @@ export default function ProjectDetailPage() {
   }
 
   async function handleRemovePslovoda(employeeId: string) {
-    if (!confirm('Ukloniti pcslovođa s projekta?')) return
+    if (!confirm('Ukloniti poslovođa s projekta?')) return
     setPslovoadaActionError(null)
     try {
       await apiClient.delete(`/projects/${id}/poslovode/${employeeId}`)
@@ -131,7 +131,7 @@ export default function ProjectDetailPage() {
       setProject(res.data.project)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { error?: string } } }
-      setPslovoadaActionError(e?.response?.data?.error ?? 'Greška pri uklanjanju pcslovođe.')
+      setPslovoadaActionError(e?.response?.data?.error ?? 'Greška pri uklanjanju poslovođe.')
     }
   }
 
@@ -192,7 +192,7 @@ export default function ProjectDetailPage() {
             <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-3 text-sm">
               <div className="col-span-2 sm:col-span-4">
                 <dt className="text-[10px] text-gi-text-subtle uppercase tracking-wider mb-1.5 flex items-center justify-between">
-                  <span>Dodijeljene pcslovode</span>
+                  <span>Dodijeljene poslovode</span>
                   {canManage && isActive && (
                     <button
                       onClick={handleOpenAddPslovoda}
@@ -214,7 +214,7 @@ export default function ProjectDetailPage() {
                             <button
                               onClick={() => handleRemovePslovoda(pv.id)}
                               className="text-gi-text-subtle hover:text-red-400 transition-colors ml-0.5"
-                              title="Ukloni pcslovođa"
+                              title="Ukloni poslovođa"
                             >
                               <X className="w-3 h-3" />
                             </button>
