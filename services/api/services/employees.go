@@ -149,6 +149,13 @@ func (s *EmployeeService) List(ctx context.Context, companyID, callerRole, calle
 		Active: f.Active,
 	}
 
+	// Poslovoda may only view their own supervised team.
+	// Emails and phone numbers in EmployeeListItem are legitimate for a direct supervisor to see,
+	// but exposing the full company directory to poslovoda violates least-privilege.
+	if callerRole == "poslovoda" && callerEmpID != "" {
+		repoFilter.SupervisorID = &callerEmpID
+	}
+
 	rows, err := s.empRepo.List(ctx, companyID, repoFilter)
 	if err != nil {
 		return nil, fmt.Errorf("list employees: %w", err)

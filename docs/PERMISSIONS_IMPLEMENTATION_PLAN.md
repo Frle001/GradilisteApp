@@ -1,7 +1,7 @@
 # Permission Management — Implementation Plan
 
 **Date:** 2026-12-14  
-**Status:** Planning — no implementation changes have been made  
+**Status:** Phase 1.1 complete — branch `feat/permissions-phase-1-security`  
 **Based on:** `PERMISSIONS_AUDIT.md` + Phase 1.1 architecture refinement
 
 ---
@@ -420,8 +420,10 @@ Response 200:
 |------|------|--------|--------|
 | C1: Add `RequireRoles` to employee GET routes | `services/api/routes/employees.go` | Added `readRoles` guard to `GET ""`, `GET "/:id"`, `GET "/:id/assets"`; radnik excluded | ✅ Done |
 | C1 (additive): New `/employees/selector` endpoint | `routes/employees.go`, `handlers/employees.go`, `services/employees.go`, `dto/employees.go` | Minimal DTO (no PII), active-only filter, all authenticated roles may call | ✅ Done |
+| C1 (scope): Poslovoda `GET /employees` scoped to supervised team | `services/employees.go`, `repositories/employees.go` | Service sets `SupervisorID` filter when callerRole=="poslovoda"; poslovoda route access preserved for "Moj tim" workflow | ✅ Done |
 | M3: Fix stale "Moji sati" nav URL | `apps/web/components/layout/MobileBottomNav.tsx` | Changed `/dashboard/my-hours` → `/dashboard/radni-sati` for poslovoda and radnik | ✅ Done |
 | B5 (Task C): Confirm R1 route-level restriction | `services/api/routes/finance.go` | Already implemented — `r1Write` group excludes administracija with explicit comment; no code change needed | ✅ Confirmed |
+| Task 2: HTTP-level route authorization tests | `services/api/routes_auth_test.go` | 20 tests in `package main` using mock `authStateChecker`; covers radnik 403, unauth 401, poslovoda scoping, R1 administracija block, wrong-secret rejection | ✅ Done |
 | C2 (optional): Add session indicator cookie | `services/api/handlers/auth_handler.go` + `apps/web/middleware.ts` | On login, set `gradiliste_authed=1` cookie; middleware.ts redirects unauthenticated requests | Deferred |
 
 **Rollback:** Revert the five modified backend files and three frontend files. Zero DB changes.
@@ -843,4 +845,4 @@ Each row shows:
 
 ---
 
-*Plan produced by read-only code analysis (initial version). Phase 1.1 implementation completed on branch `feat/permissions-phase-1-security` — see git history for diff. No migrations were run.*
+*Plan produced by read-only code analysis (initial version). Phase 1.1 implementation completed on branch `feat/permissions-phase-1-security` (commits `eee141d` and follow-up) — see git history for diff. No migrations were run.*

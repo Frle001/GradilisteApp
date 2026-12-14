@@ -38,9 +38,10 @@ type Employee struct {
 }
 
 type EmployeeListFilter struct {
-	Search string  // substring match on first_name, last_name, email
-	Role   *string // nil = no filter
-	Active *bool   // nil = no filter
+	Search       string  // substring match on first_name, last_name, email
+	Role         *string // nil = no filter
+	Active       *bool   // nil = no filter
+	SupervisorID *string // nil = no filter; set to restrict to a supervisor's direct reports
 }
 
 type EmployeeRepository struct {
@@ -72,6 +73,11 @@ func (r *EmployeeRepository) List(ctx context.Context, companyID string, f Emplo
 	if f.Active != nil {
 		args = append(args, *f.Active)
 		conditions = append(conditions, fmt.Sprintf("e.active = $%d", len(args)))
+	}
+
+	if f.SupervisorID != nil {
+		args = append(args, *f.SupervisorID)
+		conditions = append(conditions, fmt.Sprintf("e.supervisor_id = $%d::uuid", len(args)))
 	}
 
 	query := `
