@@ -19,6 +19,10 @@ var ErrOverrideDuplicate = errors.New("an active override already exists for thi
 // or does not belong to the caller's company.
 var ErrOverrideNotFound = errors.New("permission override not found")
 
+// ErrNotExpired is returned by ReplaceExpired when the target override is still
+// active or has not yet started — it must be explicitly revoked instead.
+var ErrNotExpired = errors.New("permission override is not expired")
+
 // PermissionOverrideRepository defines the data access contract.
 //
 // Design note: every method accepts companyID as an explicit parameter rather
@@ -54,6 +58,16 @@ type PermissionOverrideRepository interface {
 	// GetByID returns a single override. Returns ErrOverrideNotFound if not
 	// found or company mismatch.
 	GetByID(ctx context.Context, companyID, overrideID string) (dto.PermissionOverride, error)
+
+	// ReplaceExpired atomically revokes an expired override and creates a new
+	// one in its place, preserving the history of both records.
+	// Returns ErrNotExpired if the target override is still active or future-dated.
+	// Returns ErrOverrideNotFound if the override doesn't exist or belongs to
+	// another company.
+	// Returns ErrOverrideDuplicate if another active override for the same
+	// (company, employee, project, key, effect) already exists.
+	// Concurrent calls on the same override are serialised via FOR UPDATE.
+	ReplaceExpired(ctx context.Context, companyID, expiredOverrideID string, req dto.CreatePermissionOverrideRequest, grantedByUserID string) (dto.PermissionOverride, error)
 }
 
 // permissionOverrideRepo is the pgx implementation.
@@ -225,6 +239,79 @@ func (r *permissionOverrideRepo) GetByID(ctx context.Context, companyID, overrid
 		return dto.PermissionOverride{}, ErrOverrideNotFound
 	}
 	return overrides[0], nil
+}
+
+// ── ReplaceExpired ────────────────────────────────────────────────────────────
+
+// overrideCheckExpiredSQL locks the target row and returns its validity window
+// and revocation state. Used exclusively by ReplaceExpired.
+const overrideCheckExpiredSQL = `
+SELECT valid_until, revoked_at
+FROM   employee_permission_overrides
+WHERE  id         = $1::uuid
+  AND  company_id = $2::uuid
+FOR UPDATE`
+
+const overrideRevokeByIDSQL = `
+UPDATE employee_permission_overrides
+SET    revoked_at = now(),
+       revoked_by = $3::uuid
+WHERE  id         = $1::uuid
+  AND  company_id = $2::uuid`
+
+func (r *permissionOverrideRepo) ReplaceExpired(ctx context.Context, companyID, expiredOverrideID string, req dto.CreatePermissionOverrideRequest, grantedByUserID string) (dto.PermissionOverride, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return dto.PermissionOverride{}, fmt.Errorf("begin replace-expired transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	// Lock the row and check its state.
+	var validUntil *time.Time
+	var revokedAt *time.Time
+	err = tx.QueryRow(ctx, overrideCheckExpiredSQL, expiredOverrideID, companyID).
+		Scan(&validUntil, &revokedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dto.PermissionOverride{}, ErrOverrideNotFound
+		}
+		return dto.PermissionOverride{}, fmt.Errorf("lock expired override: %w", err)
+	}
+	if revokedAt != nil {
+		// Already revoked — treat as not found so the caller doesn't re-revoke.
+		return dto.PermissionOverride{}, ErrOverrideNotFound
+	}
+	if validUntil == nil || !time.Now().After(*validUntil) {
+		// Active or future-dated: must use Revoke instead.
+		return dto.PermissionOverride{}, ErrNotExpired
+	}
+
+	// Revoke the expired row.
+	_, err = tx.Exec(ctx, overrideRevokeByIDSQL, expiredOverrideID, companyID, grantedByUserID)
+	if err != nil {
+		return dto.PermissionOverride{}, fmt.Errorf("revoke expired override: %w", err)
+	}
+
+	// Insert the replacement.
+	var newID string
+	var newCreatedAt time.Time
+	err = tx.QueryRow(ctx, overrideInsertSQL,
+		companyID, req.EmployeeID, req.ProjectID, req.PermissionKey, req.Effect,
+		req.ValidFrom, req.ValidUntil, grantedByUserID, req.Reason,
+	).Scan(&newID, &newCreatedAt)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return dto.PermissionOverride{}, ErrOverrideDuplicate
+		}
+		return dto.PermissionOverride{}, fmt.Errorf("insert replacement override: %w", err)
+	}
+
+	if err = tx.Commit(ctx); err != nil {
+		return dto.PermissionOverride{}, fmt.Errorf("commit replace-expired: %w", err)
+	}
+
+	// Read back through the pool so the full join (granted_by_name) is populated.
+	return r.GetByID(ctx, companyID, newID)
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────

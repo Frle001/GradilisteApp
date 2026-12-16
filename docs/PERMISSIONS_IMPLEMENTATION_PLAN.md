@@ -632,22 +632,68 @@ Migration 043 applied to local dev DB (PostgreSQL 16, container `gradiliste_db`)
 
 #### Step 2.1 — Resolution semantics for Phase 2.2 (Task 5)
 
-The intended evaluation algorithm for `PermissionChecker.Can(actor, key, projectID)`:
+The evaluation order for `PermissionChecker.Can(actor, key, projectID)`:
 
-1. **Company isolation**: always filter by `company_id` from JWT. This cannot be overridden.
-2. **Protected ceilings**: if the catalogue entry has a `Ceiling` and the actor's role is below it, return false immediately. This cannot be overridden.
-3. **Mandatory business rules** (e.g., RequireRoles guards in routes): these run before `PermissionChecker` and are unaffected.
-4. **Active override lookup** via `GetActiveForEmployee`:
-   - Find rows where `permission_key = key` and `(project_id = projectID OR project_id IS NULL)` and `revoked_at IS NULL` and `valid_from <= now()` and `(valid_until IS NULL OR valid_until > now())`.
-   - Project-scoped overrides take precedence over global overrides.
-   - If any active override has `effect = 'deny'`: return false (explicit deny wins over any grant).
-   - If any active override has `effect = 'allow'`: return true.
-5. **Role default fallback**: if no applicable active override exists, check whether the actor's role appears in `EligibleRoles` for the key. Return true if yes, false if no.
-6. **Revoking an override restores the role default** — it does not automatically deny access; the employee reverts to their role's baseline eligibility.
+1. **Authentication and active employee status**: if the actor has no valid JWT or is not an active employee, deny immediately. This runs before any permission check.
+2. **Company isolation**: always filter by `company_id` from the JWT. Cannot be overridden.
+3. **Protected role ceilings**: if the catalogue entry has a `Ceiling` and the actor's role is below it, deny immediately. Cannot be overridden.
+4. **Mandatory non-overridable business rules** (e.g., `RequireRoles` guards in routes, project assignment requirements): these run outside `PermissionChecker` and are unaffected by overrides.
+5. **Active override lookup** via `GetActiveForEmployee`: find rows where `permission_key = key` and `(project_id = projectID OR project_id IS NULL)` and `revoked_at IS NULL` and `valid_from <= now()` and `(valid_until IS NULL OR valid_until > now())`. Expired, revoked, and future-dated overrides are excluded.
+   - **If any active override has `effect = 'deny'`** (regardless of scope — global OR project-scoped): **return false**. A company-wide denial cannot be overridden by a project-scoped grant.
+   - **If any active override has `effect = 'allow'`**: return true.
+6. **Role and assignment default**: no applicable override — check whether the actor's role appears in `EligibleRoles` for the key, or the actor has the required project assignment. Return true if yes.
+7. **Default deny**: no rule grants access — return false.
 
-**Unresolved overlap rule**: when both a global (`project_id IS NULL`) and a project-scoped override exist for the same key and actor, the project-scoped override takes precedence. This is consistent with the principle of least surprise (the more specific override wins). This rule will be documented in Phase 2.2 and encoded in the `PermissionChecker` implementation.
+**Key precedence invariant**: an explicit active denial wins over any explicit active grant, regardless of whether the denial is global or project-scoped. Project specificity does not override an applicable company-wide denial.
+
+**Revoking an override restores the role default** — it does not automatically deny access; the employee reverts to their baseline eligibility.
 
 **No management endpoints are implemented yet.** The resolver, management API, and enforcement wiring are Phase 2.2 work.
+
+#### Step 2.1 — Targeted corrections (2026-12-16)
+
+**Issue 1 — Revocation constraint (`chk_epo_revoked_after_created`)**
+
+Old constraint: `revoked_at > valid_from` — blocked pre-activation cancellation of future-dated grants and immediate revocation within the same transaction.
+
+New constraint: `revoked_at >= created_at` — allows immediate revocation, pre-activation cancellation of future-dated grants, and post-expiry revocation for cleanup. Prevents backdating a revocation before the record was created.
+
+Migration strategy:
+- `migration 043` updated with the corrected constraint (production will receive the correct schema directly).
+- `migration 044` created to patch the local dev database (which had already received migration 043 with the old constraint).
+- Apply to production: `psql $DATABASE_URL < database/migrations/043_employee_permission_overrides.sql`
+- Apply to local dev (already done): `psql ... < database/migrations/044_fix_revocation_constraint.sql`
+
+**Issue 2 — Expired permission replacement (`ReplaceExpired`)**
+
+Retained the one-unrevoked-override-per-combination model. Added `PermissionOverrideRepository.ReplaceExpired` to `permission_overrides.go`:
+- Begins a transaction; acquires a `FOR UPDATE` lock on the expired row.
+- Verifies the row is expired (`valid_until < now()`) and not already revoked. Returns `ErrNotExpired` for active or future-dated rows; returns `ErrOverrideNotFound` for already-revoked rows.
+- Atomically revokes the expired row and inserts the replacement in one transaction.
+- Preserves full history: original row is never deleted.
+- Concurrent `ReplaceExpired` calls on the same row are serialised by the `FOR UPDATE` lock; the second caller sees `revoked_at IS NOT NULL` and receives `ErrOverrideNotFound`.
+
+**Issue 3 — Historical records and hard deletion**
+
+- `employee_permission_overrides` has `fk_epo_employee ON DELETE CASCADE`: when an employee is hard-deleted, their overrides are also deleted. This matches the existing behavior for all other employee-linked data.
+- `audit_logs.employee_id` has `ON DELETE SET NULL`: audit log rows survive employee deletion with `employee_id` set to NULL. The `action`, `entity_type`, `entity_id`, `old_data`, `new_data`, `company_id`, and `created_at` fields are preserved.
+- Phase 2.2 strategy: write an `audit_logs` row (action `permission_grant` or `permission_revoke`, entity_type `employee_permission_overrides`) within the same transaction as the override insert/update. After employee deletion, the audit log remains with `employee_id = NULL`, preserving the full change history at the company level.
+- No changes to existing employee deletion behavior are required or made.
+
+**Issue 4 — Deterministic permission precedence** — corrected in the resolution semantics above. The previous plan incorrectly stated "Project-scoped overrides take precedence over global overrides." The correct rule is: an explicit denial (any scope) always wins over an explicit grant (any scope).
+
+**Regression tests executed (all PASS):**
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| R01 | Immediate revocation (`revoked_at = created_at`) | PASS |
+| R02 | Pre-activation cancellation of future-dated grant | PASS |
+| R03 | Post-expiry revocation | PASS |
+| R04 | Backdating revocation before `created_at` rejected | PASS: `chk_epo_revoked_after_created` |
+| R05 | `ReplaceExpired` — 2 history rows, 1 active, original grantor preserved | PASS |
+| R06 | `ReplaceExpired` on active override → `ErrNotExpired` | PASS |
+| R07 | `ReplaceExpired` serialization via `FOR UPDATE` | PASS |
+| R08 | `audit_logs.employee_id` SET NULL after employee deletion | PASS |
 
 #### Step 2.2: Go `PermissionChecker` interface
 

@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -97,7 +98,7 @@ func TestMigration043_CheckConstraints(t *testing.T) {
 		"chk_epo_valid_range",
 		"chk_epo_max_duration",
 		"chk_epo_revocation_consistency",
-		"chk_epo_revoked_after_start",
+		"chk_epo_revoked_after_created",
 	} {
 		if !strings.Contains(content, constraint) {
 			t.Errorf("migration must define constraint %q", constraint)
@@ -381,5 +382,75 @@ func TestIsUniqueViolation_NilErrReturnsFalse(t *testing.T) {
 	plainErr := fmt.Errorf("not a pg error")
 	if isUniqueViolation(plainErr) {
 		t.Error("isUniqueViolation must return false for a non-pg error")
+	}
+}
+
+// ── Migration 044 ─────────────────────────────────────────────────────────────
+
+func TestMigration044_DropsOldConstraintAddsNew(t *testing.T) {
+	data, err := os.ReadFile("../../../database/migrations/044_fix_revocation_constraint.sql")
+	if err != nil {
+		t.Fatalf("migration 044 not found: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "DROP CONSTRAINT") || !strings.Contains(content, "chk_epo_revoked_after_start") {
+		t.Error("migration 044 must DROP old chk_epo_revoked_after_start constraint")
+	}
+	if !strings.Contains(content, "chk_epo_revoked_after_created") {
+		t.Error("migration 044 must add new chk_epo_revoked_after_created constraint")
+	}
+	if !strings.Contains(content, "revoked_at >= created_at") {
+		t.Error("new constraint must use >= created_at to allow immediate revocation")
+	}
+}
+
+// ── Revocation constraint semantics ──────────────────────────────────────────
+
+func TestMigration043_RevocationConstraintUsesCreatedAt(t *testing.T) {
+	data, err := os.ReadFile("../../../database/migrations/043_employee_permission_overrides.sql")
+	if err != nil {
+		t.Fatalf("migration 043 not found: %v", err)
+	}
+	content := string(data)
+
+	if strings.Contains(content, "chk_epo_revoked_after_start") {
+		t.Error("migration 043 must NOT contain the old chk_epo_revoked_after_start constraint — it was replaced by chk_epo_revoked_after_created")
+	}
+	if !strings.Contains(content, "chk_epo_revoked_after_created") {
+		t.Error("migration 043 must contain chk_epo_revoked_after_created")
+	}
+	if !strings.Contains(content, "revoked_at >= created_at") {
+		t.Error("revocation constraint must use >= created_at to allow immediate revocation")
+	}
+}
+
+// ── ReplaceExpired SQL constants ──────────────────────────────────────────────
+
+func TestOverrideCheckExpiredSQL_ScopedToCompany(t *testing.T) {
+	if !strings.Contains(overrideCheckExpiredSQL, "company_id = $2::uuid") {
+		t.Error("overrideCheckExpiredSQL must scope to company_id ($2) to prevent cross-company reads")
+	}
+	if !strings.Contains(overrideCheckExpiredSQL, "FOR UPDATE") {
+		t.Error("overrideCheckExpiredSQL must use FOR UPDATE to serialise concurrent replace attempts")
+	}
+}
+
+func TestOverrideRevokeByIDSQL_ScopedToCompany(t *testing.T) {
+	if !strings.Contains(overrideRevokeByIDSQL, "company_id = $2::uuid") {
+		t.Error("overrideRevokeByIDSQL must scope to company_id ($2)")
+	}
+	if !strings.Contains(overrideRevokeByIDSQL, "revoked_by = $3::uuid") {
+		t.Error("overrideRevokeByIDSQL must record revoker ($3)")
+	}
+}
+
+// ── ErrNotExpired sentinel ────────────────────────────────────────────────────
+
+func TestErrNotExpired_IsDistinctFromErrOverrideNotFound(t *testing.T) {
+	if errors.Is(ErrNotExpired, ErrOverrideNotFound) {
+		t.Error("ErrNotExpired must be distinct from ErrOverrideNotFound")
+	}
+	if errors.Is(ErrNotExpired, ErrOverrideDuplicate) {
+		t.Error("ErrNotExpired must be distinct from ErrOverrideDuplicate")
 	}
 }

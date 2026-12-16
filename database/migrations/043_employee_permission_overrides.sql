@@ -90,9 +90,11 @@ CREATE TABLE employee_permission_overrides (
     CONSTRAINT chk_epo_revocation_consistency
         CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)),
 
-    -- revocation timestamp must follow the grant's valid_from
-    CONSTRAINT chk_epo_revoked_after_start
-        CHECK (revoked_at IS NULL OR revoked_at > valid_from)
+    -- revocation timestamp must not predate the creation of the record.
+    -- Allows immediate revocation (same transaction), pre-activation cancellation
+    -- of future-dated grants, and revocation after expiration.
+    CONSTRAINT chk_epo_revoked_after_created
+        CHECK (revoked_at IS NULL OR revoked_at >= created_at)
 );
 
 -- ── Step 3: Uniqueness for active overrides ───────────────────────────────────
