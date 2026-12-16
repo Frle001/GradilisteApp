@@ -438,12 +438,12 @@ Response 200:
 
 #### Schema and migration
 
-**Migration 015** (`database/migrations/015_active_poslovoda_unique_index.sql`) created a partial unique index `uq_project_active_pcslovoda` on `project_assignments WHERE role_on_project='pcslovoda' AND active=true`. This enforced at most one active poslovoda per project. It was identified during Phase 1.2 analysis — not documented in the Phase 1.1 plan.
+**Migration 015** (`database/migrations/015_active_poslovoda_unique_index.sql`) created a partial unique index `uq_project_active_poslovoda` on `project_assignments WHERE role_on_project='poslovoda' AND active=true`. This enforced at most one active poslovoda per project. It was identified during Phase 1.2 analysis — not documented in the Phase 1.1 plan.
 
 **Migration 042** (`database/migrations/042_multi_poslovoda.sql`) drops that index:
 ```sql
 BEGIN;
-DROP INDEX IF EXISTS uq_project_active_pcslovoda;
+DROP INDEX IF EXISTS uq_project_active_poslovoda;
 COMMIT;
 ```
 
@@ -452,28 +452,28 @@ The `IF EXISTS` guard makes it a safe no-op if the index was never applied to a 
 #### API contracts (final)
 
 ```
-PATCH  /api/projects/:id/assign-poslovoda        — add a poslovoda to the project
-DELETE /api/projects/:id/pcslovode/:employee_id  — remove one poslovoda from the project
+PATCH  /api/projects/:id/assign-poslovoda       — add a poslovoda to the project
+DELETE /api/projects/:id/poslovode/:employee_id — remove one poslovoda from the project
 ```
 
 `PATCH assign-poslovoda` no longer deactivates existing poslovodas before inserting. It acquires a project-row lock, checks the employee is not already actively assigned (`ErrAlreadyAssigned` → 409), then upserts the new assignment.
 
-`DELETE /pcslovode/:employee_id` acquires the project-row lock, verifies the assignment is active (404 if not), deactivates that one row, and logs an audit entry.
+`DELETE /poslovode/:employee_id` acquires the project-row lock, verifies the assignment is active (404 if not), deactivates that one row, and logs an audit entry.
 
 #### Response shape (project list / detail)
 
 Both `GET /api/projects` and `GET /api/projects/:id` now return:
 ```json
 {
-  "pcslovode": [
+  "poslovode": [
     { "id": "uuid", "first_name": "...", "last_name": "..." }
   ],
-  "primary_pcslovoda_id":   "uuid",   // backward-compat — most recently updated active row
-  "primary_pcslovoda_name": "..."     // backward-compat — same row
+  "primary_poslovoda_id":   "uuid",   // backward-compat — most recently updated active row
+  "primary_poslovoda_name": "..."     // backward-compat — same row
 }
 ```
 
-Backward-compat fields use `LIMIT 1 ORDER BY updated_at DESC` subqueries so they never produce duplicate project rows. `pcslovode` is a JSON-agg subquery that COALESCE-defaults to `[]` when no poslovodas are assigned.
+Backward-compat fields use `LIMIT 1 ORDER BY updated_at DESC` subqueries so they never produce duplicate project rows. `poslovode` is a JSON-agg subquery that COALESCE-defaults to `[]` when no poslovodas are assigned.
 
 #### Concurrency and atomicity
 
@@ -486,62 +486,62 @@ Backward-compat fields use `LIMIT 1 ORDER BY updated_at DESC` subqueries so they
 | `GetEmployeeActiveProjects` | `repositories/projects.go` | Scoped to `pa.employee_id = $2`; DISTINCT — no duplicates |
 | `GetFormProjects` (material purchases) | `repositories/material_purchases_repository.go` | `pa.employee_id = $X` filter; DISTINCT — safe |
 | `WarehouseRepository.IsProjectAssigned` | `repositories/warehouse.go` | EXISTS with employee_id — safe |
-| `FilterOptionsForPcslovoda` (3 queries) | `repositories/projects.go` | All scope to `pa.employee_id = $1` or use EXISTS — safe |
-| `GetArchiveSummary` | `repositories/projects.go` | Queries ALL pcslovode (no active filter) — intentional, shows full assignment history |
-| `ListArchive` | `repositories/projects.go` | Uses `pcslovoadaNameSubquery` with `LIMIT 1 ORDER BY updated_at DESC` — no duplicates |
+| `FilterOptionsForPoslovoda` (3 queries) | `repositories/projects.go` | All scope to `pa.employee_id = $1` or use EXISTS — safe |
+| `GetArchiveSummary` | `repositories/projects.go` | Queries ALL poslovode (no active filter) — intentional, shows full assignment history |
+| `ListArchive` | `repositories/projects.go` | Uses `poslovodaNameSubquery` with `LIMIT 1 ORDER BY updated_at DESC` — no duplicates |
 | Project documents EXISTS subquery | `repositories/projects.go:~230` | EXISTS scoped to employee_id — safe |
 | Employee deactivation | `services/employees.go` | Does NOT deactivate project_assignments rows — pre-existing behavior, documented intentionally |
 | Transfer targets | `repositories/employees.go` | Queries `employees` table only, no project_assignments JOIN — safe |
 | Schedule routes | `routes/schedule.go` | Role-based access only, no assignment JOINs — safe |
 | Notifications | — | None found |
 
-Employee deactivation leaving assignment rows active is a pre-existing behavior, not introduced by Phase 1.2. It means a deactivated employee's pcslovoda assignment remains visible in project history. Future consideration: add cleanup as part of an employee-offboarding workflow (Phase 6 or separate).
+Employee deactivation leaving assignment rows active is a pre-existing behavior, not introduced by Phase 1.2. It means a deactivated employee's poslovoda assignment remains visible in project history. Future consideration: add cleanup as part of an employee-offboarding workflow (Phase 6 or separate).
 
 #### Tests added
 
 **Static SQL assertions** (`repositories/project_assignment_test.go`):
-- `Test_PoslovodaDeactivateSingleSQL` — verifies `pcslovoadaDeactivateSingleSQL` scopes to `employee_id = $3`, `active = true`, project and company
+- `Test_PoslovodaDeactivateSingleSQL` — verifies `poslovodaDeactivateSingleSQL` scopes to `employee_id = $3`, `active = true`, project and company
 - `TestPoslovodeSubquery_FiltersActiveOnly` — `active = true`
-- `TestPoslovodeSubquery_ScopedToRoleAndCompany` — `role_on_project = 'pcslovoda'`, `company_id = p.company_id`
+- `TestPoslovodeSubquery_ScopedToRoleAndCompany` — `role_on_project = 'poslovoda'`, `company_id = p.company_id`
 - `TestPoslovodeSubquery_ReturnsJSONObject` — `'id'`, `'first_name'`, `'last_name'` keys
 - `TestPoslovodeSubquery_CoalesceEmptyArray` — `COALESCE`, `'[]'::json`
 - `TestIsAssigned_SQLIncludesCompanyID` — reads `projects.go` source, verifies `company_id = $2::uuid`, `employee_id = $3::uuid`, `role_on_project = $4`
 - `TestMigration042_DropActiveUniqueIndex` — reads `042_multi_poslovoda.sql`, checks `DROP INDEX`
 
 **Route auth tests** (`routes_auth_test.go`, added alongside Phase 1.2):
-- `TestProjectRoutes_DeletePcslovoda_UnauthenticatedRejected` (401)
-- `TestProjectRoutes_DeletePcslovoda_RadnikForbidden` (403)
-- `TestProjectRoutes_DeletePcslovoda_PcslovoadaForbidden` (403)
-- `TestProjectRoutes_DeletePcslovoda_AdministracijaForbidden` (403)
-- `TestProjectRoutes_DeletePcslovoda_DirecktorAllowed` (not 401/403)
-- `TestProjectRoutes_DeletePcslovoda_InzenjerAllowed` (not 401/403)
-- `TestProjectRoutes_AssignPcslovoda_RadnikForbidden` (403)
-- `TestProjectRoutes_AssignPcslovoda_DirecktorAllowed` (not 401/403)
+- `TestProjectRoutes_DeletePoslovoda_UnauthenticatedRejected` (401)
+- `TestProjectRoutes_DeletePoslovoda_RadnikForbidden` (403)
+- `TestProjectRoutes_DeletePoslovoda_PoslovodaForbidden` (403)
+- `TestProjectRoutes_DeletePoslovoda_AdministracijaForbidden` (403)
+- `TestProjectRoutes_DeletePoslovoda_DirecktorAllowed` (not 401/403)
+- `TestProjectRoutes_DeletePoslovoda_InzenjerAllowed` (not 401/403)
+- `TestProjectRoutes_AssignPoslovoda_RadnikForbidden` (403)
+- `TestProjectRoutes_AssignPoslovoda_DirecktorAllowed` (not 401/403)
 
 Integration-level tests (real DB) covering scenarios 1–9 and 11 are future work — requires a `projectRepoIface` on `ProjectService` or a test database fixture.
 
 #### Deployment notes
 
-1. Apply migration 042 to production: `psql -c "DROP INDEX IF EXISTS uq_project_active_pcslovoda;"`
+1. Apply migration 042 to production: `psql -c "DROP INDEX IF EXISTS uq_project_active_poslovoda;"`
 2. Deploy the backend (new service, handler, repo, routes)
 3. Deploy the frontend (updated types, project detail page)
 
-Steps 2 and 3 can be deployed before migration 042 (the new endpoints avoid multi-assignment until the index is gone). Migration 042 must be applied before two simultaneous POST calls to `assign-pcslovoda` with different employees would both succeed.
+Steps 2 and 3 can be deployed before migration 042 (the new endpoints avoid multi-assignment until the index is gone). Migration 042 must be applied before two simultaneous PATCH calls to `assign-poslovoda` with different employees on the same project would both succeed.
 
-**Rollback:** Re-create the index (`CREATE UNIQUE INDEX uq_project_active_pcslovoda ON project_assignments (project_id, company_id) WHERE role_on_project='pcslovoda' AND active=true`). **This fails** if any project already has two active pcslovoda rows. Rollback therefore requires deactivating extras first. The backend `DeactivatePoslovodaAssignments` function (deactivates all pcslovoda rows for a project) remains in the repository layer for use as an admin tool if needed.
+**Rollback:** Re-create the index (`CREATE UNIQUE INDEX uq_project_active_poslovoda ON project_assignments (project_id, company_id) WHERE role_on_project='poslovoda' AND active=true`). **This fails** if any project already has two active poslovoda rows. Rollback therefore requires deactivating extras first. The backend `DeactivatePoslovodaAssignments` function (deactivates all poslovoda rows for a project) remains in the repository layer for use as an admin tool if needed.
 
 #### Impact matrix
 
 | Module | Change | Risk |
 |--------|--------|------|
-| `AssignPclovoda` service | No longer calls `DeactivatePclovoadaAssignments` | Low — idempotent via `IsAssigned` check |
-| Project list/detail API | Adds `pcslovode[]`; `primary_pcslovoda_*` backward-compat retained | None |
-| Archive summary | Now returns ALL pcslovode (historical included) | None — improved |
+| `AssignPoslovoda` service | No longer calls `DeactivatePoslovodaAssignments` | Low — idempotent via `IsAssigned` check |
+| Project list/detail API | Adds `poslovode[]`; `primary_poslovoda_*` backward-compat retained | None |
+| Archive summary | Now returns ALL poslovode (historical included) | None — improved |
 | Schedule | No poslovoda references | None |
 | Daily reports | No change until B1 is enforced | None |
 | Worker hours | No change until B2 is enforced | None |
 | Material purchases | `pa.employee_id` filter makes it safe already | None |
-| Frontend project detail | Shows `pcslovode[]`, add/remove UI for direktor/inženjer | Low |
+| Frontend project detail | Shows `poslovode[]`, add/remove UI for direktor/inženjer | Low |
 
 ---
 
