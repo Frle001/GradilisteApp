@@ -137,8 +137,8 @@ func TestProjectLockSQL_LocksProjectRow(t *testing.T) {
 // Integration scenarios covered by the project row lock:
 //   Scenario J  — Two simultaneous PATCH /assign-poslovoda for the same project:
 //                 second transaction blocks on FOR UPDATE until first commits.
-//                 Combined with the partial unique index (015 migration), even if
-//                 the block is somehow bypassed the INSERT will fail at the DB level.
+//                 The existing UNIQUE(project_id, employee_id, company_id) on
+//                 project_assignments prevents double-assigning the same employee.
 
 func TestMigration015_ActivePoslovodaUniqueIndex(t *testing.T) {
 	// Resolve path relative to this test file's package directory.
@@ -155,5 +155,114 @@ func TestMigration015_ActivePoslovodaUniqueIndex(t *testing.T) {
 	}
 	if !strings.Contains(content, "active = true") {
 		t.Error("migration WHERE clause must include active = true")
+	}
+}
+
+func TestMigration042_DropActiveUniqueIndex(t *testing.T) {
+	data, err := os.ReadFile("../../../database/migrations/042_multi_poslovoda.sql")
+	if err != nil {
+		t.Fatalf("migration 042 not found: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "DROP INDEX") {
+		t.Error("migration 042 must DROP the poslovoda unique index")
+	}
+}
+func Test_PoslovodaDeactivateSingleSQL(t *testing.T) {
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "employee_id = $3::uuid") {
+		t.Error("must scope to specific employee_id ($3)")
+	}
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "active = true") {
+		t.Error("must only deactivate currently active rows")
+	}
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "project_id = $1::uuid") {
+		t.Error("must scope to target project ($1)")
+	}
+	if !strings.Contains(poslovodaDeactivateSingleSQL, "company_id = $2::uuid") {
+		t.Error("must scope to company ($2)")
+	}
+}
+
+// ── poslovodeSubquery (JSON agg for all active poslovode) ─────────────────────
+//
+// These tests verify the SQL constant that powers Scenarios 10 and 12:
+//   10. Project list/detail returns both assigned poslovode in poslovode[].
+//   12. No duplicate project rows with multi-poslovoda.
+//
+// Classification: static SQL assertion — no DB, fast.
+
+func TestPoslovodeSubquery_FiltersActiveOnly(t *testing.T) {
+	if !strings.Contains(poslovodeSubquery, "active = true") {
+		t.Error("poslovodeSubquery must filter to active assignments only")
+	}
+}
+
+func TestPoslovodeSubquery_ScopedToRoleAndCompany(t *testing.T) {
+	if !strings.Contains(poslovodeSubquery, "role_on_project = 'poslovoda'") {
+		t.Error("poslovodeSubquery must filter by role_on_project = 'poslovoda'")
+	}
+	if !strings.Contains(poslovodeSubquery, "company_id = p.company_id") {
+		t.Error("poslovodeSubquery must scope to current project's company_id")
+	}
+}
+
+func TestPoslovodeSubquery_ReturnsJSONObject(t *testing.T) {
+	if !strings.Contains(poslovodeSubquery, "'id'") {
+		t.Error("poslovodeSubquery JSON object must include 'id' key")
+	}
+	if !strings.Contains(poslovodeSubquery, "'first_name'") {
+		t.Error("poslovodeSubquery JSON object must include 'first_name' key")
+	}
+	if !strings.Contains(poslovodeSubquery, "'last_name'") {
+		t.Error("poslovodeSubquery JSON object must include 'last_name' key")
+	}
+}
+
+func TestPoslovodeSubquery_CoalesceEmptyArray(t *testing.T) {
+	// Guarantees project rows without any poslovoda return [] not NULL,
+	// so frontend can safely iterate poslovode without null checks.
+	if !strings.Contains(poslovodeSubquery, "COALESCE") {
+		t.Error("poslovodeSubquery must use COALESCE to return empty array when no poslovode")
+	}
+	if !strings.Contains(poslovodeSubquery, "'[]'::json") {
+		t.Error("poslovodeSubquery COALESCE fallback must be '[]'::json")
+	}
+}
+
+// ── IsAssigned cross-company isolation ────────────────────────────────────────
+//
+// Scenario 6: cross-company rejection (at SQL level — runtime version requires
+// a live DB; this checks that the SQL clause is present).
+//
+// Classification: static SQL assertion — no DB, fast.
+//
+// NOTE: Integration-level coverage of scenarios 1–9, 11 (service and
+// repository behaviour with real data) requires either a real test database or
+// a projectRepoIface interface on ProjectService. Neither is in place. These
+// are tracked as future work.
+
+func TestIsAssigned_SQLIncludesCompanyID(t *testing.T) {
+	// IsAssigned is generated from inline SQL — read the Go source rather than a
+	// constant because the SQL is embedded in the method body.
+	data, err := os.ReadFile("projects.go")
+	if err != nil {
+		t.Fatalf("cannot read projects.go: %v", err)
+	}
+	content := string(data)
+
+	const marker = "func (r *ProjectRepository) IsAssigned"
+	idx := strings.Index(content, marker)
+	if idx < 0 {
+		t.Fatal("IsAssigned method not found in projects.go")
+	}
+	body := content[idx : idx+500]
+	if !strings.Contains(body, "company_id = $2::uuid") {
+		t.Error("IsAssigned must include company_id = $2::uuid to prevent cross-company access")
+	}
+	if !strings.Contains(body, "employee_id = $3::uuid") {
+		t.Error("IsAssigned must scope to the specific employee_id ($3)")
+	}
+	if !strings.Contains(body, "role_on_project = $4") {
+		t.Error("IsAssigned must filter by role_on_project ($4)")
 	}
 }

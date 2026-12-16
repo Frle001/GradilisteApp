@@ -271,6 +271,91 @@ func TestR1_UnauthenticatedRejected(t *testing.T) {
 	}
 }
 
+// ── Project assignment routes (PATCH /assign-poslovoda, DELETE /poslovode/:id) ─
+//
+// manageRoles = requireRoles("direktor", "inzenjer")
+// All six role variations are tested for the DELETE endpoint (Scenario 7).
+
+func makeProjectTestRouter(t *testing.T) *gin.Engine {
+	t.Helper()
+	Config = &AppConfig{JWTSecret: testJWTSecret}
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(gin.Recovery())
+
+	checker := &mockAuthChecker{}
+	authRequired := AuthRequired(checker)
+
+	api := r.Group("/api")
+	routes.RegisterProjectRoutes(api, handlers.NewProjectHandler(nil), authRequired, RequireRoles)
+
+	return r
+}
+
+func TestProjectRoutes_DeletePoslovoda_UnauthenticatedRejected(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	if got := do(r, http.MethodDelete, "/api/projects/proj-1/poslovode/emp-1", ""); got != http.StatusUnauthorized {
+		t.Errorf("unauthenticated DELETE /poslovode/:id: expected 401, got %d", got)
+	}
+}
+
+func TestProjectRoutes_DeletePoslovoda_RadnikForbidden(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	tok := signTestToken(t, "radnik", "co-1", "emp-1")
+	if got := do(r, http.MethodDelete, "/api/projects/proj-1/poslovode/emp-2", tok); got != http.StatusForbidden {
+		t.Errorf("radnik DELETE /poslovode/:id: expected 403, got %d", got)
+	}
+}
+
+func TestProjectRoutes_DeletePoslovoda_PoslovodaForbidden(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	tok := signTestToken(t, "poslovoda", "co-1", "emp-2")
+	if got := do(r, http.MethodDelete, "/api/projects/proj-1/poslovode/emp-3", tok); got != http.StatusForbidden {
+		t.Errorf("poslovoda DELETE /poslovode/:id: expected 403, got %d", got)
+	}
+}
+
+func TestProjectRoutes_DeletePoslovoda_AdministracijaForbidden(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	tok := signTestToken(t, "administracija", "co-1", "emp-5")
+	if got := do(r, http.MethodDelete, "/api/projects/proj-1/poslovode/emp-6", tok); got != http.StatusForbidden {
+		t.Errorf("administracija DELETE /poslovode/:id: expected 403, got %d", got)
+	}
+}
+
+func TestProjectRoutes_DeletePoslovoda_DirecktorAllowed(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	tok := signTestToken(t, "direktor", "co-1", "emp-3")
+	if got := do(r, http.MethodDelete, "/api/projects/proj-1/poslovode/emp-6", tok); got == http.StatusForbidden || got == http.StatusUnauthorized {
+		t.Errorf("direktor DELETE /poslovode/:id: expected auth to pass (not 401/403), got %d", got)
+	}
+}
+
+func TestProjectRoutes_DeletePoslovoda_InzenjerAllowed(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	tok := signTestToken(t, "inzenjer", "co-1", "emp-4")
+	if got := do(r, http.MethodDelete, "/api/projects/proj-1/poslovode/emp-6", tok); got == http.StatusForbidden || got == http.StatusUnauthorized {
+		t.Errorf("inzenjer DELETE /poslovode/:id: expected auth to pass (not 401/403), got %d", got)
+	}
+}
+
+func TestProjectRoutes_AssignPoslovoda_RadnikForbidden(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	tok := signTestToken(t, "radnik", "co-1", "emp-1")
+	if got := do(r, http.MethodPatch, "/api/projects/proj-1/assign-poslovoda", tok); got != http.StatusForbidden {
+		t.Errorf("radnik PATCH /assign-poslovoda: expected 403, got %d", got)
+	}
+}
+
+func TestProjectRoutes_AssignPoslovoda_DirecktorAllowed(t *testing.T) {
+	r := makeProjectTestRouter(t)
+	tok := signTestToken(t, "direktor", "co-1", "emp-3")
+	if got := do(r, http.MethodPatch, "/api/projects/proj-1/assign-poslovoda", tok); got == http.StatusForbidden || got == http.StatusUnauthorized {
+		t.Errorf("direktor PATCH /assign-poslovoda: expected auth to pass (not 401/403), got %d", got)
+	}
+}
+
 // ── Token signed with wrong secret ───────────────────────────────────────────
 
 func TestEmployeeRoutes_WrongSecretRejected(t *testing.T) {

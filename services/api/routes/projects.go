@@ -28,6 +28,7 @@ func RegisterProjectRoutes(
 		projects.DELETE("/:id", direktorOnly, h.Delete)
 
 		projects.PATCH("/:id/assign-poslovoda", manageRoles, h.AssignPoslovoda)
+		projects.DELETE("/:id/poslovode/:employee_id", manageRoles, h.RemovePoslovodaAssignment)
 		projects.PATCH("/:id/close", manageRoles, h.Close)
 		projects.PATCH("/:id/archive", manageRoles, h.Archive)
 		projects.PATCH("/:id/reactivate", manageRoles, h.Reactivate)

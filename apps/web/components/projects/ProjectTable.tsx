@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import Link from 'next/link'
 import { type ProjectListItem } from '@/lib/types/projects'
@@ -48,7 +48,10 @@ export default function ProjectTable({ projects, canManage, onClose, onArchive, 
                   <ProjectStatusBadge status={p.status} />
                 </td>
                 <td className="px-4 py-3 text-gi-text-muted text-sm">
-                  {p.primary_poslovoda_name ?? <span className="text-gi-text-subtle italic">Nije dodijeljen</span>}
+                  {p.poslovode?.length
+                    ? p.poslovode.map(pv => `${pv.first_name} ${pv.last_name}`).join(', ')
+                    : p.primary_poslovoda_name
+                      ?? <span className="text-gi-text-subtle italic">Nije dodijeljen</span>}
                 </td>
                 <td className="px-4 py-3 text-gi-text-subtle text-sm">
                   {p.start_date ?? '—'}
@@ -107,7 +110,9 @@ export default function ProjectTable({ projects, canManage, onClose, onArchive, 
             </div>
             {p.address && <p className="text-gi-text-subtle text-xs mb-1">{p.address}</p>}
             <p className="text-gi-text-subtle text-xs">
-              Poslovođa: {p.primary_poslovoda_name ?? <span className="italic">Nije dodijeljen</span>}
+              Poslovođa: {p.poslovode?.length
+                ? p.poslovode.map(pv => `${pv.first_name} ${pv.last_name}`).join(', ')
+                : (p.primary_poslovoda_name ?? <span className="italic">Nije dodijeljen</span>)}
             </p>
             {p.start_date && <p className="text-gi-text-subtle text-xs mt-0.5">Početak: {p.start_date}</p>}
             {canManage && (

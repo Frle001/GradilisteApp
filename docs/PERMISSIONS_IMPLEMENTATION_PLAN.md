@@ -1,7 +1,7 @@
 # Permission Management — Implementation Plan
 
-**Date:** 2026-12-14  
-**Status:** Phase 1.1 complete — branch `feat/permissions-phase-1-security`  
+**Date:** 2026-12-16  
+**Status:** Phase 1.2 complete — branch `feat/permissions-phase-1-multi-poslovoda`  
 **Based on:** `PERMISSIONS_AUDIT.md` + Phase 1.1 architecture refinement
 
 ---
@@ -433,47 +433,115 @@ Response 200:
 ### Phase 1.2 — Multi-poslovoda support
 
 **Goal:** Allow multiple poslovodas per project (B3).  
-**Effort:** ~3–4 days  
-**Risk:** Medium — changes project assignment semantics; requires UI work  
-**Feature flag:** `MULTI_POSLOVODA_ENABLED`
+**Status:** ✅ COMPLETE — branch `feat/permissions-phase-1-multi-poslovoda`  
+**Risk:** Medium — changes project assignment semantics; backward-compat fields retained
 
-**No DB migration required.** The existing schema already supports multiple poslovoda rows per project.
+#### Schema and migration
 
-#### Backend changes
+**Migration 015** (`database/migrations/015_active_poslovoda_unique_index.sql`) created a partial unique index `uq_project_active_poslovoda` on `project_assignments WHERE role_on_project='poslovoda' AND active=true`. This enforced at most one active poslovoda per project. It was identified during Phase 1.2 analysis — not documented in the Phase 1.1 plan.
 
-1. **`services/projects.go:213` — `AssignPoslovoda`**: When `MULTI_POSLOVODA_ENABLED`, skip `DeactivatePoslovodaAssignments`. Add a `mode` parameter or separate `AddPoslovoda`/`RemovePoslovoda` service functions.
+**Migration 042** (`database/migrations/042_multi_poslovoda.sql`) drops that index:
+```sql
+BEGIN;
+DROP INDEX IF EXISTS uq_project_active_poslovoda;
+COMMIT;
+```
 
-2. **New API endpoints** (behind feature flag):
-   ```
-   POST   /api/projects/:id/poslovode           — add poslovoda to project
-   DELETE /api/projects/:id/poslovode/:emp_id   — remove poslovoda from project
-   ```
-   The existing `PATCH /projects/:id/assign-poslovoda` behavior remains for backwards compatibility (replace semantics when flag is off).
+The `IF EXISTS` guard makes it a safe no-op if the index was never applied to a database (confirmed: local dev DB never had the index applied). After migration 042, uniqueness per `(project_id, employee_id, company_id)` is enforced by the existing UNIQUE constraint on `project_assignments` — an employee cannot have duplicate active rows on the same project.
 
-3. **Daily reports `GetFormData`** (`services/daily_reports_service.go:286`): When B1 is enforced, `GetActiveProjects` must filter by any active poslovoda assignment for the caller (not just `role_on_project = 'poslovoda' AND employee_id = $1`, but `EXISTS (SELECT 1 FROM project_assignments WHERE ...)`). This change is coupled to B1 enforcement.
+#### API contracts (final)
 
-4. **Material purchases `GetFormProjects`** (`repositories/material_purchases_repository.go`): Already correctly uses `JOIN project_assignments pa ON ... AND pa.role_on_project = 'poslovoda' AND pa.employee_id = ...` — works unchanged with multiple poslovodas.
+```
+PATCH  /api/projects/:id/assign-poslovoda       — add a poslovoda to the project
+DELETE /api/projects/:id/poslovode/:employee_id — remove one poslovoda from the project
+```
 
-#### Frontend changes
+`PATCH assign-poslovoda` no longer deactivates existing poslovodas before inserting. It acquires a project-row lock, checks the employee is not already actively assigned (`ErrAlreadyAssigned` → 409), then upserts the new assignment.
 
-1. `apps/web/app/dashboard/projects/[id]/page.tsx` — Show list of assigned poslovodas, not single value
-2. Project assignment UI — Add/remove buttons instead of single-select dropdown
-3. `apps/web/components/layout/MobileBottomNav.tsx` — No change (shows own hours regardless)
+`DELETE /poslovode/:employee_id` acquires the project-row lock, verifies the assignment is active (404 if not), deactivates that one row, and logs an audit entry.
+
+#### Response shape (project list / detail)
+
+Both `GET /api/projects` and `GET /api/projects/:id` now return:
+```json
+{
+  "poslovode": [
+    { "id": "uuid", "first_name": "...", "last_name": "..." }
+  ],
+  "primary_poslovoda_id":   "uuid",   // backward-compat — most recently updated active row
+  "primary_poslovoda_name": "..."     // backward-compat — same row
+}
+```
+
+Backward-compat fields use `LIMIT 1 ORDER BY updated_at DESC` subqueries so they never produce duplicate project rows. `poslovode` is a JSON-agg subquery that COALESCE-defaults to `[]` when no poslovodas are assigned.
+
+#### Concurrency and atomicity
+
+`AssignPoslovoda` is serialized via `LockProjectForUpdate` (projects row `FOR UPDATE`). `IsAssigned` reads from the connection pool (not the transaction), so it sees committed state under READ COMMITTED — correct. The UNIQUE constraint is the final duplicate guard: a concurrent INSERT for the same employee hits the constraint and returns a conflict that the `ON CONFLICT DO UPDATE` clause handles idempotently. Cross-company isolation: `IsAssigned`, `UpsertPoslovodaAssignment`, and `DeactivatePoslovodaAssignment` all include `company_id` in every WHERE clause.
+
+#### Dependency review — all consumers verified safe
+
+| Consumer | Location | Assessment |
+|----------|----------|------------|
+| `GetEmployeeActiveProjects` | `repositories/projects.go` | Scoped to `pa.employee_id = $2`; DISTINCT — no duplicates |
+| `GetFormProjects` (material purchases) | `repositories/material_purchases_repository.go` | `pa.employee_id = $X` filter; DISTINCT — safe |
+| `WarehouseRepository.IsProjectAssigned` | `repositories/warehouse.go` | EXISTS with employee_id — safe |
+| `FilterOptionsForPoslovoda` (3 queries) | `repositories/projects.go` | All scope to `pa.employee_id = $1` or use EXISTS — safe |
+| `GetArchiveSummary` | `repositories/projects.go` | Queries ALL poslovode (no active filter) — intentional, shows full assignment history |
+| `ListArchive` | `repositories/projects.go` | Uses `poslovodaNameSubquery` with `LIMIT 1 ORDER BY updated_at DESC` — no duplicates |
+| Project documents EXISTS subquery | `repositories/projects.go:~230` | EXISTS scoped to employee_id — safe |
+| Employee deactivation | `services/employees.go` | Does NOT deactivate project_assignments rows — pre-existing behavior, documented intentionally |
+| Transfer targets | `repositories/employees.go` | Queries `employees` table only, no project_assignments JOIN — safe |
+| Schedule routes | `routes/schedule.go` | Role-based access only, no assignment JOINs — safe |
+| Notifications | — | None found |
+
+Employee deactivation leaving assignment rows active is a pre-existing behavior, not introduced by Phase 1.2. It means a deactivated employee's poslovoda assignment remains visible in project history. Future consideration: add cleanup as part of an employee-offboarding workflow (Phase 6 or separate).
+
+#### Tests added
+
+**Static SQL assertions** (`repositories/project_assignment_test.go`):
+- `Test_PoslovodaDeactivateSingleSQL` — verifies `poslovodaDeactivateSingleSQL` scopes to `employee_id = $3`, `active = true`, project and company
+- `TestPoslovodeSubquery_FiltersActiveOnly` — `active = true`
+- `TestPoslovodeSubquery_ScopedToRoleAndCompany` — `role_on_project = 'poslovoda'`, `company_id = p.company_id`
+- `TestPoslovodeSubquery_ReturnsJSONObject` — `'id'`, `'first_name'`, `'last_name'` keys
+- `TestPoslovodeSubquery_CoalesceEmptyArray` — `COALESCE`, `'[]'::json`
+- `TestIsAssigned_SQLIncludesCompanyID` — reads `projects.go` source, verifies `company_id = $2::uuid`, `employee_id = $3::uuid`, `role_on_project = $4`
+- `TestMigration042_DropActiveUniqueIndex` — reads `042_multi_poslovoda.sql`, checks `DROP INDEX`
+
+**Route auth tests** (`routes_auth_test.go`, added alongside Phase 1.2):
+- `TestProjectRoutes_DeletePoslovoda_UnauthenticatedRejected` (401)
+- `TestProjectRoutes_DeletePoslovoda_RadnikForbidden` (403)
+- `TestProjectRoutes_DeletePoslovoda_PoslovodaForbidden` (403)
+- `TestProjectRoutes_DeletePoslovoda_AdministracijaForbidden` (403)
+- `TestProjectRoutes_DeletePoslovoda_DirecktorAllowed` (not 401/403)
+- `TestProjectRoutes_DeletePoslovoda_InzenjerAllowed` (not 401/403)
+- `TestProjectRoutes_AssignPoslovoda_RadnikForbidden` (403)
+- `TestProjectRoutes_AssignPoslovoda_DirecktorAllowed` (not 401/403)
+
+Integration-level tests (real DB) covering scenarios 1–9 and 11 are future work — requires a `projectRepoIface` on `ProjectService` or a test database fixture.
+
+#### Deployment notes
+
+1. Apply migration 042 to production: `psql -c "DROP INDEX IF EXISTS uq_project_active_poslovoda;"`
+2. Deploy the backend (new service, handler, repo, routes)
+3. Deploy the frontend (updated types, project detail page)
+
+Steps 2 and 3 can be deployed before migration 042 (the new endpoints avoid multi-assignment until the index is gone). Migration 042 must be applied before two simultaneous PATCH calls to `assign-poslovoda` with different employees on the same project would both succeed.
+
+**Rollback:** Re-create the index (`CREATE UNIQUE INDEX uq_project_active_poslovoda ON project_assignments (project_id, company_id) WHERE role_on_project='poslovoda' AND active=true`). **This fails** if any project already has two active poslovoda rows. Rollback therefore requires deactivating extras first. The backend `DeactivatePoslovodaAssignments` function (deactivates all poslovoda rows for a project) remains in the repository layer for use as an admin tool if needed.
 
 #### Impact matrix
 
-| Module | Change needed | Risk |
-|--------|--------------|------|
-| `AssignPoslovoda` service | Conditional skip of deactivation | Low |
-| Project list/detail API | `primary_poslovoda` already LIMIT 1 — no change | None |
-| Archive summary | Already returns list of all poslovodas | None |
+| Module | Change | Risk |
+|--------|--------|------|
+| `AssignPoslovoda` service | No longer calls `DeactivatePoslovodaAssignments` | Low — idempotent via `IsAssigned` check |
+| Project list/detail API | Adds `poslovode[]`; `primary_poslovoda_*` backward-compat retained | None |
+| Archive summary | Now returns ALL poslovode (historical included) | None — improved |
 | Schedule | No poslovoda references | None |
 | Daily reports | No change until B1 is enforced | None |
 | Worker hours | No change until B2 is enforced | None |
-| Material purchases | Works with multi-poslovoda already | None |
-| Frontend project detail | UI update required | Medium |
-
-**Rollback:** Disable feature flag. No DB cleanup needed.
+| Material purchases | `pa.employee_id` filter makes it safe already | None |
+| Frontend project detail | Shows `poslovode[]`, add/remove UI for direktor/inženjer | Low |
 
 ---
 
@@ -845,4 +913,4 @@ Each row shows:
 
 ---
 
-*Plan produced by read-only code analysis (initial version). Phase 1.1 implementation completed on branch `feat/permissions-phase-1-security` (commits `eee141d` and follow-up) — see git history for diff. No migrations were run.*
+*Plan produced by read-only code analysis (initial version). Phase 1.1 implemented on branch `feat/permissions-phase-1-security` (commits `eee141d`, `d193133`) — merged to main as `59c0d5b`. Phase 1.2 implemented on branch `feat/permissions-phase-1-multi-poslovoda` (commits `29af5e9`, `d82a059` + review corrections) — pending merge review. Migration 042 applies a single `DROP INDEX IF EXISTS` — safe to apply before or after deploy.*

@@ -17,6 +17,7 @@ import (
 // ── Sentinel errors ───────────────────────────────────────────────────────────
 
 var ErrProjectNotDeletable = errors.New("projects are not permanently deleted")
+var ErrAlreadyAssigned = errors.New("employee is already actively assigned to this project")
 
 // ── Filters ───────────────────────────────────────────────────────────────────
 
@@ -210,8 +211,13 @@ func (s *ProjectService) AssignPoslovoda(ctx context.Context, companyID, callerU
 		return fmt.Errorf("lock project: %w", err)
 	}
 
-	if err := s.projRepo.DeactivatePoslovodaAssignments(ctx, tx, companyID, projectID); err != nil {
-		return fmt.Errorf("deactivate old assignment: %w", err)
+	// Check after acquiring lock — sees committed state under READ COMMITTED.
+	alreadyAssigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslovodaID, "poslovoda")
+	if err != nil {
+		return fmt.Errorf("check assignment: %w", err)
+	}
+	if alreadyAssigned {
+		return ErrAlreadyAssigned
 	}
 
 	if err := s.projRepo.UpsertPoslovodaAssignment(ctx, tx, companyID, projectID, poslovodaID, callerUserID); err != nil {
@@ -229,6 +235,61 @@ func (s *ProjectService) AssignPoslovoda(ctx context.Context, companyID, callerU
 		EntityType: "project",
 		EntityID:   &projectID,
 		NewData:    map[string]string{"poslovoda_id": poslovodaID},
+		IPAddress:  ip,
+		UserAgent:  ua,
+	})
+
+	return nil
+}
+
+// ── RemovePoslovodaAssignment ─────────────────────────────────────────────────
+
+func (s *ProjectService) RemovePoslovodaAssignment(ctx context.Context, companyID, callerUserID, ip, ua, projectID, poslovodaID string) error {
+	if _, err := s.projRepo.GetByID(ctx, companyID, projectID); errors.Is(err, repositories.ErrNotFound) {
+		return ErrNotFound
+	} else if err != nil {
+		return fmt.Errorf("remove poslovoda: %w", err)
+	}
+
+	assigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslovodaID, "poslovoda")
+	if err != nil {
+		return fmt.Errorf("check assignment: %w", err)
+	}
+	if !assigned {
+		return ErrNotFound
+	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { tx.Rollback(ctx) }()
+
+	if err := s.projRepo.LockProjectForUpdate(ctx, tx, projectID, companyID); err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("lock project: %w", err)
+	}
+
+	if err := s.projRepo.DeactivatePoslovodaAssignment(ctx, tx, companyID, projectID, poslovodaID); err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("deactivate assignment: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+
+	go s.auditRepo.Log(context.Background(), repositories.AuditParams{
+		CompanyID:  companyID,
+		UserID:     &callerUserID,
+		Action:     "project.remove_poslovoda",
+		EntityType: "project",
+		EntityID:   &projectID,
+		OldData:    map[string]string{"poslovoda_id": poslovodaID},
 		IPAddress:  ip,
 		UserAgent:  ua,
 	})
@@ -543,6 +604,10 @@ func (s *ProjectService) HardDelete(ctx context.Context, companyID, callerUserID
 // ── Mapping helpers ───────────────────────────────────────────────────────────
 
 func projToListItem(p repositories.Project) dto.ProjectListItem {
+	poslovode := p.Poslovode
+	if poslovode == nil {
+		poslovode = []dto.PoslovodaRef{}
+	}
 	return dto.ProjectListItem{
 		ID:                   p.ID,
 		Name:                 p.Name,
@@ -556,6 +621,7 @@ func projToListItem(p repositories.Project) dto.ProjectListItem {
 		UpdatedAt:            p.UpdatedAt,
 		PrimaryPoslovodaID:   p.PrimaryPoslovodaID,
 		PrimaryPoslovodaName: p.PrimaryPoslovodaName,
+		Poslovode:            poslovode,
 		AssignmentCount:      p.AssignmentCount,
 	}
 }
@@ -581,9 +647,15 @@ func projToDetail(p *repositories.Project, assignments []repositories.ProjectAss
 		UpdatedAt:            p.UpdatedAt,
 		PrimaryPoslovodaID:   p.PrimaryPoslovodaID,
 		PrimaryPoslovodaName: p.PrimaryPoslovodaName,
-		MaterialsCount:       p.MaterialsCount,
-		DailyReportsCount:    p.DailyReportsCount,
-		Assignments:          items,
+		Poslovode: func() []dto.PoslovodaRef {
+			if p.Poslovode != nil {
+				return p.Poslovode
+			}
+			return []dto.PoslovodaRef{}
+		}(),
+		MaterialsCount:    p.MaterialsCount,
+		DailyReportsCount: p.DailyReportsCount,
+		Assignments:       items,
 	}
 }
 
