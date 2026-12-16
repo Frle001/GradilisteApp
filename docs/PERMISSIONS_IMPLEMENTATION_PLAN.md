@@ -1,7 +1,7 @@
 # Permission Management — Implementation Plan
 
 **Date:** 2026-12-16  
-**Status:** Phase 1.2 complete — branch `feat/permissions-phase-1-multi-poslovoda`  
+**Status:** Phase 2.1 complete — branch `feat/permissions-phase-2-foundation`
 **Based on:** `PERMISSIONS_AUDIT.md` + Phase 1.1 architecture refinement
 
 ---
@@ -551,9 +551,27 @@ Steps 2 and 3 can be deployed before migration 042 (the new endpoints avoid mult
 **Effort:** ~5–6 days  
 **Risk:** Medium — first structural change to authorization; mitigated by feature flag
 
-#### Step 2.1: DB migration
+#### Step 2.1: DB migration + repository foundation — **COMPLETE** (2026-12-16)
 
-One migration file adding `employee_permission_overrides` (see Section 4.1 DDL).
+Branch: `feat/permissions-phase-2-foundation`
+
+Deliverables:
+
+| File | Description |
+|------|-------------|
+| `database/migrations/043_employee_permission_overrides.sql` | Creates `employee_permission_overrides` with compound-FK tenant isolation, 5 CHECK constraints, 2 partial unique indexes for nullable `project_id`, 4 lookup indexes. Also adds `uq_employees_id_company`, `uq_projects_id_company`, `uq_users_id_company` to enable the compound FKs. |
+| `services/api/permissions/catalogue.go` | Read-only Go permission catalogue: 10 permission keys, `Definition` struct, `All()`, `Lookup()`, `IsGrantable()`, `IsDeniable()`. Verified against actual route role guards. |
+| `services/api/dto/permissions.go` | `PermissionOverride` read model with `IsActive()`, `CreatePermissionOverrideRequest`, `RevokePermissionOverrideRequest`. |
+| `services/api/repositories/permission_overrides.go` | `PermissionOverrideRepository` interface + pgx implementation: `Create`, `ListByEmployee`, `ListByProject`, `GetActiveForEmployee`, `Revoke`, `GetByID`. All queries company-scoped. |
+| `services/api/repositories/permission_overrides_test.go` | 33 static tests (no DB): migration structure, SQL constant clauses, catalogue invariants, `IsActive` logic, `isUniqueViolation` helper. |
+
+Backward compatibility: no existing files modified. `RequireRoles` middleware, project assignment checks, JWT claims, and all frontend code are unchanged.
+
+Production migration command:
+```
+psql $DATABASE_URL < database/migrations/043_employee_permission_overrides.sql
+```
+Rollback: `DROP TABLE employee_permission_overrides; DROP INDEX IF EXISTS uq_employees_id_company; DROP INDEX IF EXISTS uq_projects_id_company; DROP INDEX IF EXISTS uq_users_id_company;`
 
 #### Step 2.2: Go `PermissionChecker` interface
 
