@@ -1,6 +1,6 @@
 ﻿export type ProjectStatus = 'active' | 'closed' | 'archived'
 
-export interface PslovoadaRef {
+export interface PoslovodaRef {
   id: string
   first_name: string
   last_name: string
@@ -19,7 +19,7 @@ export interface ProjectListItem {
   updated_at: string
   primary_poslovoda_id: string | null
   primary_poslovoda_name: string | null
-  poslovode: PslovoadaRef[]
+  poslovode: PoslovodaRef[]
   assignment_count: number
 }
 

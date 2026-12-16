@@ -1,4 +1,4 @@
-﻿package services
+package services
 
 import (
 	"context"
@@ -242,16 +242,16 @@ func (s *ProjectService) AssignPoslovoda(ctx context.Context, companyID, callerU
 	return nil
 }
 
-// ── RemovePoslavodaAssignment ─────────────────────────────────────────────────
+// ── RemovePoslovodaAssignment ─────────────────────────────────────────────────
 
-func (s *ProjectService) RemovePoslavodaAssignment(ctx context.Context, companyID, callerUserID, ip, ua, projectID, poslavodaID string) error {
+func (s *ProjectService) RemovePoslovodaAssignment(ctx context.Context, companyID, callerUserID, ip, ua, projectID, poslovodaID string) error {
 	if _, err := s.projRepo.GetByID(ctx, companyID, projectID); errors.Is(err, repositories.ErrNotFound) {
 		return ErrNotFound
 	} else if err != nil {
-		return fmt.Errorf("remove poslavoda: %w", err)
+		return fmt.Errorf("remove poslovoda: %w", err)
 	}
 
-	assigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslavodaID, "poslovoda")
+	assigned, err := s.projRepo.IsAssigned(ctx, companyID, projectID, poslovodaID, "poslovoda")
 	if err != nil {
 		return fmt.Errorf("check assignment: %w", err)
 	}
@@ -272,7 +272,7 @@ func (s *ProjectService) RemovePoslavodaAssignment(ctx context.Context, companyI
 		return fmt.Errorf("lock project: %w", err)
 	}
 
-	if err := s.projRepo.DeactivatePoslavodaAssignment(ctx, tx, companyID, projectID, poslavodaID); err != nil {
+	if err := s.projRepo.DeactivatePoslovodaAssignment(ctx, tx, companyID, projectID, poslovodaID); err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
 			return ErrNotFound
 		}
@@ -286,10 +286,10 @@ func (s *ProjectService) RemovePoslavodaAssignment(ctx context.Context, companyI
 	go s.auditRepo.Log(context.Background(), repositories.AuditParams{
 		CompanyID:  companyID,
 		UserID:     &callerUserID,
-		Action:     "project.remove_poslavoda",
+		Action:     "project.remove_poslovoda",
 		EntityType: "project",
 		EntityID:   &projectID,
-		OldData:    map[string]string{"poslavoda_id": poslavodaID},
+		OldData:    map[string]string{"poslovoda_id": poslovodaID},
 		IPAddress:  ip,
 		UserAgent:  ua,
 	})
@@ -604,9 +604,9 @@ func (s *ProjectService) HardDelete(ctx context.Context, companyID, callerUserID
 // ── Mapping helpers ───────────────────────────────────────────────────────────
 
 func projToListItem(p repositories.Project) dto.ProjectListItem {
-	poslavode := p.Poslovode
-	if poslavode == nil {
-		poslavode = []dto.PoslovodaRef{}
+	poslovode := p.Poslovode
+	if poslovode == nil {
+		poslovode = []dto.PoslovodaRef{}
 	}
 	return dto.ProjectListItem{
 		ID:                   p.ID,
@@ -621,7 +621,7 @@ func projToListItem(p repositories.Project) dto.ProjectListItem {
 		UpdatedAt:            p.UpdatedAt,
 		PrimaryPoslovodaID:   p.PrimaryPoslovodaID,
 		PrimaryPoslovodaName: p.PrimaryPoslovodaName,
-		Poslovode:            poslavode,
+		Poslovode:            poslovode,
 		AssignmentCount:      p.AssignmentCount,
 	}
 }
@@ -647,10 +647,15 @@ func projToDetail(p *repositories.Project, assignments []repositories.ProjectAss
 		UpdatedAt:            p.UpdatedAt,
 		PrimaryPoslovodaID:   p.PrimaryPoslovodaID,
 		PrimaryPoslovodaName: p.PrimaryPoslovodaName,
-		Poslovode:             func() []dto.PoslovodaRef { if p.Poslovode != nil { return p.Poslovode }; return []dto.PoslovodaRef{} }(),
-		MaterialsCount:       p.MaterialsCount,
-		DailyReportsCount:    p.DailyReportsCount,
-		Assignments:          items,
+		Poslovode: func() []dto.PoslovodaRef {
+			if p.Poslovode != nil {
+				return p.Poslovode
+			}
+			return []dto.PoslovodaRef{}
+		}(),
+		MaterialsCount:    p.MaterialsCount,
+		DailyReportsCount: p.DailyReportsCount,
+		Assignments:       items,
 	}
 }
 

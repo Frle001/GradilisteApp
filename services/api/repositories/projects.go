@@ -467,7 +467,7 @@ func (r *ProjectRepository) UpsertPoslovodaAssignment(ctx context.Context, tx pg
 	return nil
 }
 
-func (r *ProjectRepository) DeactivatePoslavodaAssignment(ctx context.Context, tx pgx.Tx, companyID, projectID, employeeID string) error {
+func (r *ProjectRepository) DeactivatePoslovodaAssignment(ctx context.Context, tx pgx.Tx, companyID, projectID, employeeID string) error {
 	tag, err := tx.Exec(ctx, poslovodaDeactivateSingleSQL, projectID, companyID, employeeID)
 	if err != nil {
 		return fmt.Errorf("projects.DeactivatePoslovodaAssignment: %w", err)

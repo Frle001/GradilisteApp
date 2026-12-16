@@ -117,14 +117,14 @@ func (h *ProjectHandler) AssignPoslovoda(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Poslovođa assigned successfully"})
 }
 
-// ── RemovePslovoadaAssignment DELETE /api/projects/:id/poslavode/:employee_id ─
+// ── RemovePoslovodaAssignment DELETE /api/projects/:id/poslovode/:employee_id ─
 
-func (h *ProjectHandler) RemovePslovoadaAssignment(c *gin.Context) {
+func (h *ProjectHandler) RemovePoslovodaAssignment(c *gin.Context) {
 	u := appctx.GetAuthUser(c)
 	id := c.Param("id")
 	employeeID := c.Param("employee_id")
 
-	if err := h.svc.RemovePoslavodaAssignment(c.Request.Context(), u.CompanyID, u.UserID, c.ClientIP(), c.GetHeader("User-Agent"), id, employeeID); err != nil {
+	if err := h.svc.RemovePoslovodaAssignment(c.Request.Context(), u.CompanyID, u.UserID, c.ClientIP(), c.GetHeader("User-Agent"), id, employeeID); err != nil {
 		respondProjectError(c, err)
 		return
 	}

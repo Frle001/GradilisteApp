@@ -29,11 +29,11 @@ export default function ProjectDetailPage() {
   const [hardDeleteInput, setHardDeleteInput] = useState('')
   const [hardDeleteError, setHardDeleteError] = useState<string | null>(null)
 
-  const [addingPslovoda, setAddingPslovoda] = useState(false)
-  const [pslovoadaEmployees, setPslovoadaEmployees] = useState<{ id: string; first_name: string; last_name: string }[]>([])
-  const [selectedPslovada, setSelectedPslovada] = useState('')
-  const [pslovoadaActionError, setPslovoadaActionError] = useState<string | null>(null)
-  const [pslovoadaLoading, setPslovoadaLoading] = useState(false)
+  const [addingPoslovoda, setAddingPoslovoda] = useState(false)
+  const [poslovodaEmployees, setPoslovodaEmployees] = useState<{ id: string; first_name: string; last_name: string }[]>([])
+  const [selectedPslovoda, setSelectedPslovoda] = useState('')
+  const [poslovodaActionError, setPoslovodaActionError] = useState<string | null>(null)
+  const [poslovodaLoading, setPoslovodaLoading] = useState(false)
 
   const canManage = !!user && canManageProjects(user.role)
   const canHardDelete = !!user && user.role === 'direktor'
@@ -85,53 +85,53 @@ export default function ProjectDetailPage() {
     }
   }
 
-  async function handleOpenAddPslovoda() {
-    setPslovoadaActionError(null)
-    setPslovoadaLoading(true)
+  async function handleOpenAddPoslovoda() {
+    setPoslovodaActionError(null)
+    setPoslovodaLoading(true)
     try {
-      const res = await apiClient.get('/employees?role=poslavoda&per_page=200')
+      const res = await apiClient.get('/employees?role=poslovoda&per_page=200')
       const employees = (res.data.employees ?? res.data) as { id: string; first_name: string; last_name: string }[]
-      setPslovoadaEmployees(employees)
-      setSelectedPslovada('')
-      setAddingPslovoda(true)
+      setPoslovodaEmployees(employees)
+      setSelectedPslovoda('')
+      setAddingPoslovoda(true)
     } catch {
-      setPslovoadaActionError('Greška pri učitavanju zaposlenika.')
+      setPoslovodaActionError('Greška pri učitavanju zaposlenika.')
     } finally {
-      setPslovoadaLoading(false)
+      setPoslovodaLoading(false)
     }
   }
 
-  async function handleAddPslovoda() {
-    if (!selectedPslovada) return
-    setPslovoadaLoading(true)
-    setPslovoadaActionError(null)
+  async function handleAddPoslovoda() {
+    if (!selectedPslovoda) return
+    setPoslovodaLoading(true)
+    setPoslovodaActionError(null)
     try {
-      await apiClient.patch(`/projects/${id}/assign-poslovoda`, { poslovoda_id: selectedPslovada })
+      await apiClient.patch(`/projects/${id}/assign-poslovoda`, { poslovoda_id: selectedPslovoda })
       const res = await apiClient.get(`/projects/${id}`)
       setProject(res.data.project)
-      setAddingPslovoda(false)
+      setAddingPoslovoda(false)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { error?: string }; status?: number } }
       if (e?.response?.status === 409) {
-        setPslovoadaActionError('Taj zaposlenik je već dodijeljen kao poslovođa.')
+        setPoslovodaActionError('Taj zaposlenik je već dodijeljen kao poslovođa.')
       } else {
-        setPslovoadaActionError(e?.response?.data?.error ?? 'Greška pri dodjeli poslovođe.')
+        setPoslovodaActionError(e?.response?.data?.error ?? 'Greška pri dodjeli poslovođe.')
       }
     } finally {
-      setPslovoadaLoading(false)
+      setPoslovodaLoading(false)
     }
   }
 
-  async function handleRemovePslovoda(employeeId: string) {
+  async function handleRemovePoslovoda(employeeId: string) {
     if (!confirm('Ukloniti poslovođa s projekta?')) return
-    setPslovoadaActionError(null)
+    setPoslovodaActionError(null)
     try {
       await apiClient.delete(`/projects/${id}/poslovode/${employeeId}`)
       const res = await apiClient.get(`/projects/${id}`)
       setProject(res.data.project)
     } catch (err: unknown) {
       const e = err as { response?: { data?: { error?: string } } }
-      setPslovoadaActionError(e?.response?.data?.error ?? 'Greška pri uklanjanju poslovođe.')
+      setPoslovodaActionError(e?.response?.data?.error ?? 'Greška pri uklanjanju poslovođe.')
     }
   }
 
@@ -195,8 +195,8 @@ export default function ProjectDetailPage() {
                   <span>Dodijeljene poslovode</span>
                   {canManage && isActive && (
                     <button
-                      onClick={handleOpenAddPslovoda}
-                      disabled={pslovoadaLoading}
+                      onClick={handleOpenAddPoslovoda}
+                      disabled={poslovodaLoading}
                       className="flex items-center gap-1 text-gi-yellow hover:text-gi-yellow-hover text-[10px] font-medium transition-colors disabled:opacity-50"
                     >
                       <UserPlus className="w-3 h-3" />
@@ -212,7 +212,7 @@ export default function ProjectDetailPage() {
                           {pv.first_name} {pv.last_name}
                           {canManage && isActive && (
                             <button
-                              onClick={() => handleRemovePslovoda(pv.id)}
+                              onClick={() => handleRemovePoslovoda(pv.id)}
                               className="text-gi-text-subtle hover:text-red-400 transition-colors ml-0.5"
                               title="Ukloni poslovođa"
                             >
@@ -225,38 +225,38 @@ export default function ProjectDetailPage() {
                   ) : (
                     <span className="text-gi-text-subtle italic text-xs">Nije dodijeljen</span>
                   )}
-                  {addingPslovoda && (
+                  {addingPoslovoda && (
                     <div className="mt-2 flex items-center gap-2">
                       <select
-                        value={selectedPslovada}
-                        onChange={e => setSelectedPslovada(e.target.value)}
+                        value={selectedPslovoda}
+                        onChange={e => setSelectedPslovoda(e.target.value)}
                         className="flex-1 bg-gi-card-elevated border border-gi-border rounded-lg px-2 py-1 text-xs text-gi-text focus:outline-none focus:border-gi-yellow"
-                        disabled={pslovoadaLoading}
+                        disabled={poslovodaLoading}
                       >
                         <option value="">— Odaberi zaposlenika —</option>
-                        {pslovoadaEmployees.map(emp => (
+                        {poslovodaEmployees.map(emp => (
                           <option key={emp.id} value={emp.id}>
                             {emp.first_name} {emp.last_name}
                           </option>
                         ))}
                       </select>
                       <button
-                        onClick={handleAddPslovoda}
-                        disabled={!selectedPslovada || pslovoadaLoading}
+                        onClick={handleAddPoslovoda}
+                        disabled={!selectedPslovoda || poslovodaLoading}
                         className="px-2.5 py-1 bg-gi-yellow hover:bg-gi-yellow-hover text-gi-navy text-xs font-semibold rounded-lg transition-colors disabled:opacity-50"
                       >
                         Dodaj
                       </button>
                       <button
-                        onClick={() => setAddingPslovoda(false)}
+                        onClick={() => setAddingPoslovoda(false)}
                         className="text-gi-text-subtle hover:text-gi-text-muted transition-colors"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   )}
-                  {pslovoadaActionError && (
-                    <p className="text-red-400 text-xs mt-1">{pslovoadaActionError}</p>
+                  {poslovodaActionError && (
+                    <p className="text-red-400 text-xs mt-1">{poslovodaActionError}</p>
                   )}
                 </dd>
               </div>
