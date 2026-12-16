@@ -1,7 +1,7 @@
 # Permission Management — Implementation Plan
 
 **Date:** 2026-12-16  
-**Status:** Phase 1.2 complete — branch `feat/permissions-phase-1-multi-poslovoda`  
+**Status:** Phase 2.1 complete — branch `feat/permissions-phase-2-foundation`
 **Based on:** `PERMISSIONS_AUDIT.md` + Phase 1.1 architecture refinement
 
 ---
@@ -551,9 +551,149 @@ Steps 2 and 3 can be deployed before migration 042 (the new endpoints avoid mult
 **Effort:** ~5–6 days  
 **Risk:** Medium — first structural change to authorization; mitigated by feature flag
 
-#### Step 2.1: DB migration
+#### Step 2.1: DB migration + repository foundation — **COMPLETE** (2026-12-16)
 
-One migration file adding `employee_permission_overrides` (see Section 4.1 DDL).
+Branch: `feat/permissions-phase-2-foundation`
+
+Deliverables:
+
+| File | Description |
+|------|-------------|
+| `database/migrations/043_employee_permission_overrides.sql` | Creates `employee_permission_overrides` with compound-FK tenant isolation, 5 CHECK constraints, 2 partial unique indexes for nullable `project_id`, 4 lookup indexes. Also adds `uq_employees_id_company`, `uq_projects_id_company`, `uq_users_id_company` to enable the compound FKs. |
+| `services/api/permissions/catalogue.go` | Read-only Go permission catalogue: 10 permission keys, `Definition` struct, `All()`, `Lookup()`, `IsGrantable()`, `IsDeniable()`. Verified against actual route role guards. |
+| `services/api/dto/permissions.go` | `PermissionOverride` read model with `IsActive()`, `CreatePermissionOverrideRequest`, `RevokePermissionOverrideRequest`. |
+| `services/api/repositories/permission_overrides.go` | `PermissionOverrideRepository` interface + pgx implementation: `Create`, `ListByEmployee`, `ListByProject`, `GetActiveForEmployee`, `Revoke`, `GetByID`. All queries company-scoped. |
+| `services/api/repositories/permission_overrides_test.go` | 33 static tests (no DB): migration structure, SQL constant clauses, catalogue invariants, `IsActive` logic, `isUniqueViolation` helper. |
+
+Backward compatibility: no existing files modified. `RequireRoles` middleware, project assignment checks, JWT claims, and all frontend code are unchanged.
+
+Production migration command:
+```
+psql $DATABASE_URL < database/migrations/043_employee_permission_overrides.sql
+```
+Rollback: `DROP TABLE employee_permission_overrides; DROP INDEX IF EXISTS uq_employees_id_company; DROP INDEX IF EXISTS uq_projects_id_company; DROP INDEX IF EXISTS uq_users_id_company;`
+
+#### Step 2.1 — DB integration test results (2026-12-16)
+
+Migration 043 applied to local dev DB (PostgreSQL 16, container `gradiliste_db`). All 18 scenarios executed inside a rolled-back transaction and passed.
+
+| # | Scenario | Mechanism tested | Result |
+|---|----------|-----------------|--------|
+| S01 | Permanent project-scoped grant | INSERT with project_id, valid_until NULL | PASS: row created, project_scoped=t, permanent=t |
+| S02 | Permanent company-wide grant | INSERT with project_id NULL | PASS: company_wide=t, permanent=t |
+| S03 | Temporary grant (30 days) | valid_from + valid_until | PASS: duration=30 days, within 365-day limit |
+| S04 | Explicit denial | effect='deny' for radnik on project | PASS: row created |
+| S05 | Future-dated permission | valid_from > now() | PASS: active-query returns 0 (future grant excluded) |
+| S06 | Expired permission | valid_until < now(), revoked_at NULL | PASS: active-query returns 0 (expired grant excluded) |
+| S07 | Revoked permission | INSERT then UPDATE revoked_at | PASS: active-query returns 0; history row preserved |
+| S08 | Invalid validity period | valid_until < valid_from | PASS: chk_epo_valid_range rejected |
+| S09 | Duration > 365 days | valid_until > valid_from + 365 days | PASS: chk_epo_max_duration rejected |
+| S10 | Cross-company employee | compound FK (employee_id, company_id) | PASS: fk_epo_employee rejected |
+| S11 | Cross-company project | compound FK (project_id, company_id) | PASS: fk_epo_project rejected |
+| S12 | Cross-company grantor | compound FK (granted_by, company_id) | PASS: fk_epo_granted_by rejected |
+| S13 | Cross-company revoker | compound FK (revoked_by, company_id) | PASS: fk_epo_revoked_by rejected |
+| S14 | Duplicate global override | uq_epo_active_global (project_id NULL) | PASS: unique_violation raised |
+| S15 | Revoke then re-grant | Partial index excludes revoked rows | PASS: 2 history rows, 1 active; original granted_by preserved |
+| S16 | Expire then re-grant | uq_epo_active_project covers expired unrevoked rows | DESIGN NOTE: direct re-grant blocked; revoke expired row first, then re-grant succeeds |
+| S17 | Sequential non-overlapping grants | uq_epo_active_project covers all unrevoked rows | DESIGN NOTE: at most 1 unrevoked row per (company,employee,project,key,effect); simplifies resolver |
+| S18 | Employee deletion cascade | fk_epo_employee ON DELETE CASCADE | PASS: override removed when employee deleted |
+
+**Design findings from S16 and S17:**
+- **S16**: An expired row (`valid_until < now()`, `revoked_at IS NULL`) is still covered by the partial unique index `uq_epo_active_project`. To re-grant a permission after it expires, the caller must first explicitly revoke the expired row. This is intentional: it maintains a complete, unambiguous audit trail — every re-grant has a corresponding explicit revocation event.
+- **S17**: Two unrevoked grants for the same `(company, employee, project, key, effect)` cannot coexist, even if their time windows don't overlap. The resolver therefore sees at most one active row per combination, which keeps Phase 2.2 resolution logic simple.
+
+**Task 3 — History and audit semantics:**
+- Revocation is a soft update: `revoked_at` and `revoked_by` are set; the original row is never deleted.
+- Immutable fields after revocation: `granted_by`, `valid_from`, `valid_until`, `reason`, `permission_key`, `effect`, `created_at`.
+- Re-granted permissions produce a new row; the revoked row remains in history.
+- The `audit_logs` table already exists in the schema. Atomic permission change auditing (INSERT into `employee_permission_overrides` + INSERT into `audit_logs` in one transaction) is feasible in Phase 2.2 without schema changes.
+
+**Constraint discovered at integration test time:**
+`chk_epo_revoked_after_start` requires `revoked_at > valid_from`. Since PostgreSQL returns the same `now()` throughout a transaction, a row inserted with `valid_from = now()` cannot be revoked in the same transaction with `revoked_at = now()`. Fix: set `valid_from` at least 1 µs before the revocation timestamp. In practice this is never an issue (grants are created long before they are revoked). The repository's `Revoke` method uses `now()` which is always strictly after the grant's `valid_from`.
+
+#### Step 2.1 — Permission catalogue (Task 4)
+
+| Permission key | Scope | Eligible roles (default) | Grantable | Deniable | Ceiling | Corresponding operation |
+|----------------|-------|--------------------------|-----------|----------|---------|------------------------|
+| `projects.view` | project | direktor, inzenjer, poslovoda, radnik | yes | yes | — | GET /projects, GET /projects/:id |
+| `materials.purchase.create` | project | direktor, inzenjer, poslovoda | yes | yes | — | POST /material-purchases |
+| `daily_reports.create` | project | direktor, inzenjer, poslovoda | yes | yes | — | POST /daily-reports |
+| `daily_reports.edit_own` | global | direktor, inzenjer, poslovoda | yes | yes | — | PATCH /daily-reports/:id (own, pending) |
+| `worker_hours.submit_own` | global | radnik, poslovoda | yes | yes | — | POST /worker-hours (self) |
+| `worker_hours.submit_team` | project | poslovoda | no | yes | poslovoda | POST /worker-hours (for supervised worker) |
+| `warehouse.issue` | project | direktor, inzenjer, administracija, poslovoda | yes | yes | — | POST /warehouse/issue |
+| `warehouse.return` | project | direktor, inzenjer, administracija, poslovoda | yes | yes | — | POST /warehouse/return |
+| `documents.view` | project | direktor, inzenjer, poslovoda, radnik | yes | yes | — | GET /projects/:id/documents |
+| `documents.upload` | project | direktor, inzenjer | yes | no | — | POST /projects/:id/documents |
+
+`worker_hours.submit_team` is not grantable because the right to submit hours for a supervised team is derived from project assignment, not from an override. Protected financial and administrative permissions (revenue, payroll, company settings) are not in the catalogue and remain hardcoded `RequireRoles` guards.
+
+**Catalogue entries cannot currently change effective employee access** — the `permissions` package is read-only. No handler reads from it yet. It will be wired into the Phase 2.2 `PermissionChecker` as the source of role-default decisions.
+
+#### Step 2.1 — Resolution semantics for Phase 2.2 (Task 5)
+
+The evaluation order for `PermissionChecker.Can(actor, key, projectID)`:
+
+1. **Authentication and active employee status**: if the actor has no valid JWT or is not an active employee, deny immediately. This runs before any permission check.
+2. **Company isolation**: always filter by `company_id` from the JWT. Cannot be overridden.
+3. **Protected role ceilings**: if the catalogue entry has a `Ceiling` and the actor's role is below it, deny immediately. Cannot be overridden.
+4. **Mandatory non-overridable business rules** (e.g., `RequireRoles` guards in routes, project assignment requirements): these run outside `PermissionChecker` and are unaffected by overrides.
+5. **Active override lookup** via `GetActiveForEmployee`: find rows where `permission_key = key` and `(project_id = projectID OR project_id IS NULL)` and `revoked_at IS NULL` and `valid_from <= now()` and `(valid_until IS NULL OR valid_until > now())`. Expired, revoked, and future-dated overrides are excluded.
+   - **If any active override has `effect = 'deny'`** (regardless of scope — global OR project-scoped): **return false**. A company-wide denial cannot be overridden by a project-scoped grant.
+   - **If any active override has `effect = 'allow'`**: return true.
+6. **Role and assignment default**: no applicable override — check whether the actor's role appears in `EligibleRoles` for the key, or the actor has the required project assignment. Return true if yes.
+7. **Default deny**: no rule grants access — return false.
+
+**Key precedence invariant**: an explicit active denial wins over any explicit active grant, regardless of whether the denial is global or project-scoped. Project specificity does not override an applicable company-wide denial.
+
+**Revoking an override restores the role default** — it does not automatically deny access; the employee reverts to their baseline eligibility.
+
+**No management endpoints are implemented yet.** The resolver, management API, and enforcement wiring are Phase 2.2 work.
+
+#### Step 2.1 — Targeted corrections (2026-12-16)
+
+**Issue 1 — Revocation constraint (`chk_epo_revoked_after_created`)**
+
+Old constraint: `revoked_at > valid_from` — blocked pre-activation cancellation of future-dated grants and immediate revocation within the same transaction.
+
+New constraint: `revoked_at >= created_at` — allows immediate revocation, pre-activation cancellation of future-dated grants, and post-expiry revocation for cleanup. Prevents backdating a revocation before the record was created.
+
+Migration strategy:
+- `migration 043` updated with the corrected constraint (production will receive the correct schema directly).
+- `migration 044` created to patch the local dev database (which had already received migration 043 with the old constraint).
+- Apply to production: `psql $DATABASE_URL < database/migrations/043_employee_permission_overrides.sql`
+- Apply to local dev (already done): `psql ... < database/migrations/044_fix_revocation_constraint.sql`
+
+**Issue 2 — Expired permission replacement (`ReplaceExpired`)**
+
+Retained the one-unrevoked-override-per-combination model. Added `PermissionOverrideRepository.ReplaceExpired` to `permission_overrides.go`:
+- Begins a transaction; acquires a `FOR UPDATE` lock on the expired row.
+- Verifies the row is expired (`valid_until < now()`) and not already revoked. Returns `ErrNotExpired` for active or future-dated rows; returns `ErrOverrideNotFound` for already-revoked rows.
+- Atomically revokes the expired row and inserts the replacement in one transaction.
+- Preserves full history: original row is never deleted.
+- Concurrent `ReplaceExpired` calls on the same row are serialised by the `FOR UPDATE` lock; the second caller sees `revoked_at IS NOT NULL` and receives `ErrOverrideNotFound`.
+
+**Issue 3 — Historical records and hard deletion**
+
+- `employee_permission_overrides` has `fk_epo_employee ON DELETE CASCADE`: when an employee is hard-deleted, their overrides are also deleted. This matches the existing behavior for all other employee-linked data.
+- `audit_logs.employee_id` has `ON DELETE SET NULL`: audit log rows survive employee deletion with `employee_id` set to NULL. The `action`, `entity_type`, `entity_id`, `old_data`, `new_data`, `company_id`, and `created_at` fields are preserved.
+- Phase 2.2 strategy: write an `audit_logs` row (action `permission_grant` or `permission_revoke`, entity_type `employee_permission_overrides`) within the same transaction as the override insert/update. After employee deletion, the audit log remains with `employee_id = NULL`, preserving the full change history at the company level.
+- No changes to existing employee deletion behavior are required or made.
+
+**Issue 4 — Deterministic permission precedence** — corrected in the resolution semantics above. The previous plan incorrectly stated "Project-scoped overrides take precedence over global overrides." The correct rule is: an explicit denial (any scope) always wins over an explicit grant (any scope).
+
+**Regression tests executed (all PASS):**
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| R01 | Immediate revocation (`revoked_at = created_at`) | PASS |
+| R02 | Pre-activation cancellation of future-dated grant | PASS |
+| R03 | Post-expiry revocation | PASS |
+| R04 | Backdating revocation before `created_at` rejected | PASS: `chk_epo_revoked_after_created` |
+| R05 | `ReplaceExpired` — 2 history rows, 1 active, original grantor preserved | PASS |
+| R06 | `ReplaceExpired` on active override → `ErrNotExpired` | PASS |
+| R07 | `ReplaceExpired` serialization via `FOR UPDATE` | PASS |
+| R08 | `audit_logs.employee_id` SET NULL after employee deletion | PASS |
 
 #### Step 2.2: Go `PermissionChecker` interface
 
