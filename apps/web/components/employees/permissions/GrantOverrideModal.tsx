@@ -88,8 +88,9 @@ export default function GrantOverrideModal({
       permission_key: selectedKey,
       effect,
       project_id: isProjectScoped && projectId ? projectId : undefined,
-      valid_from: validFrom || undefined,
-      valid_until: validUntil || undefined,
+      // Go time.Time requires RFC 3339 — append time component to date-only strings.
+      valid_from: validFrom ? `${validFrom}T00:00:00Z` : undefined,
+      valid_until: validUntil ? `${validUntil}T00:00:00Z` : undefined,
       reason: reason.trim() || undefined,
     }
 
@@ -99,8 +100,8 @@ export default function GrantOverrideModal({
       await grantOverride(employeeId, req)
       onSuccess()
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { error?: string } } }
-      setError(e?.response?.data?.error ?? 'Greška pri dodavanju ovlasti.')
+      const e = err as { response?: { data?: { error?: string; details?: string } } }
+      setError(e?.response?.data?.details ?? e?.response?.data?.error ?? 'Greška pri dodavanju ovlasti.')
       setSaving(false)
     }
   }

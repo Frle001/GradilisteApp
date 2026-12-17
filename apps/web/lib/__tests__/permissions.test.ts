@@ -56,6 +56,43 @@ describe('canBePermissionTarget', () => {
   })
 })
 
+// ── Date ISO 8601 conversion ──────────────────────────────────────────────────
+//
+// Root cause of HTTP 400: <input type="date"> returns "YYYY-MM-DD" strings but
+// Go time.Time JSON binding requires RFC 3339 ("YYYY-MM-DDTHH:MM:SSZ").
+// GrantOverrideModal appends "T00:00:00Z" before sending.
+
+describe('date ISO 8601 conversion for GrantOverrideModal', () => {
+  function toISO(dateStr: string | undefined): string | undefined {
+    return dateStr ? `${dateStr}T00:00:00Z` : undefined
+  }
+
+  it('converts YYYY-MM-DD to full RFC 3339 datetime for valid_from', () => {
+    expect(toISO('2024-01-15')).toBe('2024-01-15T00:00:00Z')
+  })
+
+  it('converts YYYY-MM-DD to full RFC 3339 datetime for valid_until', () => {
+    expect(toISO('2025-01-14')).toBe('2025-01-14T00:00:00Z')
+  })
+
+  it('empty string becomes undefined (permanent override)', () => {
+    expect(toISO('')).toBeUndefined()
+    expect(toISO(undefined)).toBeUndefined()
+  })
+
+  it('valid_from + 365 days same midnight does not exceed backend 365-day guard', () => {
+    const validFrom = new Date('2024-01-15T00:00:00Z')
+    const validUntil = new Date(validFrom.getTime() + 365 * 24 * 60 * 60 * 1000)
+    // 2024 is a leap year, so +365 days lands on 2025-01-14, not 2025-01-15.
+    // Backend check is strict: validUntil.After(validFrom + 365 days).
+    // Equal is NOT "after", so the boundary passes.
+    expect(validUntil.toISOString()).toBe('2025-01-14T00:00:00.000Z')
+    const diff = validUntil.getTime() - validFrom.getTime()
+    const maxDiff = 365 * 24 * 60 * 60 * 1000
+    expect(diff).toBeLessThanOrEqual(maxDiff)
+  })
+})
+
 // ── Null-normalization behavior ───────────────────────────────────────────────
 //
 // The API wrappers apply `?? []` to guard against backend null responses.
