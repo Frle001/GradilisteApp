@@ -444,7 +444,7 @@ func (r *permissionOverrideRepo) ListHistory(ctx context.Context, companyID, emp
 
 func scanOverrides(rows pgx.Rows) ([]dto.PermissionOverride, error) {
 	defer rows.Close()
-	var out []dto.PermissionOverride
+	out := make([]dto.PermissionOverride, 0)
 	for rows.Next() {
 		var o dto.PermissionOverride
 		if err := rows.Scan(

@@ -8,21 +8,21 @@ import type {
 
 export async function fetchCatalogue(): Promise<CatalogueEntry[]> {
   const res = await apiClient.get<{ catalogue: CatalogueEntry[] }>('/permissions/catalogue')
-  return res.data.catalogue
+  return res.data.catalogue ?? []
 }
 
 export async function fetchOverrides(employeeId: string): Promise<PermissionOverride[]> {
   const res = await apiClient.get<{ overrides: PermissionOverride[] }>(
     `/employees/${employeeId}/permissions`
   )
-  return res.data.overrides
+  return res.data.overrides ?? []
 }
 
 export async function fetchEffective(employeeId: string): Promise<EffectivePermission[]> {
   const res = await apiClient.get<{ effective_permissions: EffectivePermission[] }>(
     `/employees/${employeeId}/permissions/effective`
   )
-  return res.data.effective_permissions
+  return res.data.effective_permissions ?? []
 }
 
 export async function grantOverride(
@@ -44,5 +44,5 @@ export async function fetchHistory(employeeId: string): Promise<PermissionOverri
   const res = await apiClient.get<{ history: PermissionOverride[] }>(
     `/employees/${employeeId}/permissions/history`
   )
-  return res.data.history
+  return res.data.history ?? []
 }
