@@ -1,4 +1,4 @@
-export type PermissionEffect = 'grant' | 'deny'
+export type PermissionEffect = 'allow' | 'deny'
 export type PermissionScope = 'global' | 'project'
 
 // CatalogueEntry matches permissions.Definition — no json tags on the Go struct, so keys are PascalCase.

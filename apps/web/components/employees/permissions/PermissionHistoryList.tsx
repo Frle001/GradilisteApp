@@ -47,7 +47,7 @@ export default function PermissionHistoryList({ employeeId }: Props) {
           <div className="min-w-0">
             <p className="text-sm text-gi-text-muted truncate">{h.permission_key}</p>
             <p className="text-xs text-gi-text-subtle">
-              {h.effect === 'grant' ? 'Odobreno' : 'Zabranjeno'} · {h.granted_by_name}
+              {h.effect === 'allow' ? 'Odobreno' : 'Zabranjeno'} · {h.granted_by_name}
               {h.revoked_at && (
                 <> · Opozvano {fmt.format(new Date(h.revoked_at))}</>
               )}

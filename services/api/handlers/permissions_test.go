@@ -94,7 +94,7 @@ func TestRespondPermError_UnknownError(t *testing.T) {
 // TestCreateOverrideHTTPRequest_DateOnlyStringRejected documents that the backend
 // correctly rejects a date-only "YYYY-MM-DD" string in valid_from.
 func TestCreateOverrideHTTPRequest_DateOnlyStringRejected(t *testing.T) {
-	body := `{"permission_key":"foo","effect":"grant","valid_from":"2024-01-15"}`
+	body := `{"permission_key":"foo","effect":"allow","valid_from":"2024-01-15"}`
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -111,7 +111,7 @@ func TestCreateOverrideHTTPRequest_DateOnlyStringRejected(t *testing.T) {
 // TestCreateOverrideHTTPRequest_RFC3339DateAccepted verifies that an RFC 3339
 // datetime string is accepted and correctly parsed.
 func TestCreateOverrideHTTPRequest_RFC3339DateAccepted(t *testing.T) {
-	body := `{"permission_key":"foo","effect":"grant","valid_from":"2024-01-15T00:00:00Z"}`
+	body := `{"permission_key":"foo","effect":"allow","valid_from":"2024-01-15T00:00:00Z"}`
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -135,7 +135,7 @@ func TestCreateOverrideHTTPRequest_RFC3339DateAccepted(t *testing.T) {
 // by JSON binding and passes the service-level duration guard.
 // Uses 2023-01-15 (non-leap year) so +365 days = 2024-01-15 exactly.
 func TestCreateOverrideHTTPRequest_365DayBoundaryAccepted(t *testing.T) {
-	body := `{"permission_key":"foo","effect":"grant","valid_from":"2023-01-15T00:00:00Z","valid_until":"2024-01-15T00:00:00Z"}`
+	body := `{"permission_key":"foo","effect":"allow","valid_from":"2023-01-15T00:00:00Z","valid_until":"2024-01-15T00:00:00Z"}`
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

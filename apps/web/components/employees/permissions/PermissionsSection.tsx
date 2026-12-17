@@ -120,12 +120,12 @@ export default function PermissionsSection({ employeeId, viewerRole }: Props) {
                       <span className="text-sm text-gi-text-muted">{labelFor(o.permission_key)}</span>
                       <span
                         className={`text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded ${
-                          o.effect === 'grant'
+                          o.effect === 'allow'
                             ? 'bg-green-900/40 text-green-400 border border-green-800/60'
                             : 'bg-red-900/40 text-red-400 border border-red-800/60'
                         }`}
                       >
-                        {o.effect === 'grant' ? 'Odobrava' : 'Zabranjuje'}
+                        {o.effect === 'allow' ? 'Odobrava' : 'Zabranjuje'}
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 flex-wrap">

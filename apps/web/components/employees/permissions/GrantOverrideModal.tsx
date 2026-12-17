@@ -26,7 +26,7 @@ export default function GrantOverrideModal({
   onClose,
 }: Props) {
   const [selectedKey, setSelectedKey] = useState('')
-  const [effect, setEffect] = useState<PermissionEffect>('grant')
+  const [effect, setEffect] = useState<PermissionEffect>('allow')
   const [projectId, setProjectId] = useState('')
   const [validFrom, setValidFrom] = useState('')
   const [validUntil, setValidUntil] = useState('')
@@ -63,11 +63,11 @@ export default function GrantOverrideModal({
 
   const grantableKeys = catalogue.filter(c => c.AllowGrant)
   const deniableKeys = catalogue.filter(c => c.AllowDeny)
-  const availableForEffect = effect === 'grant' ? grantableKeys : deniableKeys
+  const availableForEffect = effect === 'allow' ? grantableKeys : deniableKeys
 
   function handleEffectChange(next: PermissionEffect) {
     setEffect(next)
-    const list = next === 'grant' ? grantableKeys : deniableKeys
+    const list = next === 'allow' ? grantableKeys : deniableKeys
     if (selectedKey && !list.find(c => c.Key === selectedKey)) {
       setSelectedKey('')
     }
@@ -142,9 +142,9 @@ export default function GrantOverrideModal({
                 <input
                   type="radio"
                   name="effect"
-                  value="grant"
-                  checked={effect === 'grant'}
-                  onChange={() => handleEffectChange('grant')}
+                  value="allow"
+                  checked={effect === 'allow'}
+                  onChange={() => handleEffectChange('allow')}
                   className="accent-green-500"
                 />
                 <span className="text-sm text-gi-text-muted">Odobri</span>
