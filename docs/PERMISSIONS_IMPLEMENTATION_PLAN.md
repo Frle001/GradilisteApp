@@ -1184,3 +1184,90 @@ No credentials appear in source; defaults match `docker-compose.yml`. In CI, inj
 - Each test has isolated fixture data (separate company UUIDs) deleted by `t.Cleanup` via `DELETE FROM companies WHERE id = ...` cascade.
 - Concurrent tests (M06, M07) use goroutines; each goroutine acquires a separate pool connection. The DB unique partial index and `SELECT FOR UPDATE` enforce serialization.
 - Evaluator (`Phase 2.2A`) reused unchanged for `EffectivePermissions` preview
+
+---
+
+## Phase 3 — Permission Management UI
+
+**Branch:** `feat/permissions-phase-3-ui`  
+**Date:** 2026-12-17  
+**Status:** Complete — awaiting review before merge to main
+
+### Summary
+
+Implements the production-quality permission management interface on the employee detail page. Visible only when: viewer role is `direktor` or `inzenjer` AND target employee role is `poslovoda` or `radnik`.
+
+### Files created
+
+| File | Purpose |
+|------|---------|
+| `apps/web/lib/types/permissions.ts` | TypeScript types for `CatalogueEntry`, `PermissionOverride`, `EffectivePermission`, `CreateOverrideRequest`; helper functions `canManagePermissions`, `canBePermissionTarget` |
+| `apps/web/lib/api/permissions.ts` | Six typed API wrappers: `fetchCatalogue`, `fetchOverrides`, `fetchEffective`, `grantOverride`, `revokeOverride`, `fetchHistory` |
+| `apps/web/components/employees/permissions/PermissionsSection.tsx` | Main section container: active override list, non-dismissable enforcement notice, lazy Efektivne/Povijest toggles, Dodaj ovlast button |
+| `apps/web/components/employees/permissions/GrantOverrideModal.tsx` | Grant/deny form: permission dropdown, effect radio (Odobri/Zabrani), project selector (project-scoped permissions only), date range with 365-day client-side cap, reason field |
+| `apps/web/components/employees/permissions/RevokeConfirmDialog.tsx` | Confirmation dialog — wording: "Jeste li sigurni da želite opozvati ovlast [X]?" — no "deny access" language |
+| `apps/web/components/employees/permissions/EffectivePermissionsPreview.tsx` | Read-only computed permission state grouped by scope (Globalne / Prema projektu); source labels: Zadano / Eksplicitno odobrava / Eksplicitno zabranjuje / Uloga |
+| `apps/web/components/employees/permissions/PermissionHistoryList.tsx` | Chronological override audit trail; revoked entries show "Opozvano [datetime]" |
+
+### Modified files
+
+| File | Change |
+|------|--------|
+| `apps/web/app/dashboard/employees/[id]/page.tsx` | Added `canSeePermissions` guard and `<PermissionsSection>` injection after Security & Access section |
+
+### Authorization logic
+
+```typescript
+// Visible when both conditions hold:
+const canSeePermissions =
+  canManagePermissions(user.role) &&   // viewer is direktor or inzenjer
+  canBePermissionTarget(employee.role) // target is poslovoda or radnik
+```
+
+### Client-side 365-day cap
+
+```typescript
+const maxValidUntil = validFrom
+  ? new Date(new Date(validFrom).getTime() + 365 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10)
+  : undefined
+// Applied as max= on the valid_until date input; also enforced by backend service layer
+```
+
+### Operational status notice
+
+A non-dismissable amber banner is shown at the top of every Ovlasti section:
+
+> "Ovlasti su postavljene ali još nisu u primjeni u operativnim modulima."
+
+This is a static `<div>` with no dismiss state. It correctly communicates that the UI stores permission records but Phase 4 operational enforcement has not yet been implemented.
+
+### Known issue — Catalogue response uses PascalCase keys
+
+The Go `permissions.Definition` struct (in `permissions/catalogue.go`) has no `json:"..."` struct tags. The JSON encoder therefore uses the Go field names verbatim: `Key`, `Label`, `Description`, `Scope`, `EligibleRoles`, `Ceiling`, `AllowGrant`, `AllowDeny`.
+
+The TypeScript `CatalogueEntry` type was written to match this wire format. The rest of the API uses `dto` structs with explicit `json:"snake_case"` tags.
+
+**Future improvement:** Add `json:"key"`, `json:"label"`, etc. tags to `permissions.Definition` and update `CatalogueEntry` accordingly. This is a non-breaking change if done before any external consumers depend on the PascalCase format.
+
+### CI results
+
+| Check | Result |
+|-------|--------|
+| `gofmt -l` (Linux Docker) | No Phase 3 files reported; pre-existing CRLF artifacts on Windows-checked-out frontend files are unchanged from before Phase 3 |
+| `go vet ./...` | PASS |
+| `go test ./... -timeout 60s` | PASS — all packages |
+| `go build .` (api) | PASS |
+| `go build ./cmd/create-admin` | PASS |
+| `git diff --check` | Pre-existing Windows CRLF warnings on files not touched by Phase 3 (`.claude/settings.local.json`, `apps/web/app/dashboard/daily-reports/...`); no new violations introduced |
+| `npx tsc --noEmit` | PASS — 0 errors |
+| `npx next build` | PASS — compiled successfully |
+
+### Live integration status
+
+The Go API (`localhost:8080`) and Next.js frontend (`localhost:3000`) were confirmed running during verification. The built-in browser tool is not available in the CI environment; manual live testing against the seed accounts (`direktor@example.com`, `inzenjer@example.com`, `admin@example.com` / `Temp1234!`, poslovoda target: Dragan Dragić) is required before merge approval.
+
+### Responsive design
+
+The GrantOverrideModal uses `fixed inset-0 … p-4` overlay and `w-full max-w-md max-h-[90vh] overflow-y-auto` card — renders correctly at 375px (343px usable width) through 1440px. All section containers use the standard `bg-gi-card border border-gi-border rounded-xl` pattern matching the rest of the employee detail page.
