@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/gradiliste/api/dto"
 	"github.com/gradiliste/api/permissions"
@@ -168,6 +169,11 @@ func (s *PermissionManagementService) GrantOverride(
 	}
 	if def.Scope == permissions.ScopeGlobal && req.ProjectID != nil {
 		return dto.PermissionOverride{}, validationErr("project_id must be omitted for global permission: " + req.PermissionKey)
+	}
+
+	// Duration guard: DB enforces chk_epo_max_duration; catch it here for a clean 400.
+	if req.ValidFrom != nil && req.ValidUntil != nil && req.ValidUntil.After(req.ValidFrom.Add(365*24*time.Hour)) {
+		return dto.PermissionOverride{}, validationErr("valid_until may not exceed valid_from by more than 365 days")
 	}
 
 	// Validate project if provided.

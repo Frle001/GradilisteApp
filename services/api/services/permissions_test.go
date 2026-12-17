@@ -471,6 +471,24 @@ func TestGrant_ReplaceNotExpired(t *testing.T) {
 	}
 }
 
+// TC-20b: GrantOverride — valid_until exceeds valid_from by more than 365 days → ValidationError.
+func TestGrant_DurationExceeds365Days(t *testing.T) {
+	svc := newPermSvc(&mockPermOverrideRepo{}, &mockPermEmpRepo{}, &mockPermProjRepo{})
+	from := time.Now()
+	until := from.Add(366 * 24 * time.Hour)
+	reason := "test reason"
+	_, err := svc.GrantOverride(context.Background(), "co-1", "user-1", "emp-actor", "emp-target", dto.CreateOverrideHTTPRequest{
+		PermissionKey: permissions.DailyReportCreate,
+		Effect:        "allow",
+		ValidFrom:     &from,
+		ValidUntil:    &until,
+		Reason:        &reason,
+	})
+	if AsValidationError(err) == nil {
+		t.Errorf("want ValidationError for >365-day duration, got %v", err)
+	}
+}
+
 // ── RevokeOverride validation ─────────────────────────────────────────────────
 
 // TC-21: RevokeOverride - self-modification blocked.
