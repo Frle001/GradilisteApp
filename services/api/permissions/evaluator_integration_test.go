@@ -61,17 +61,17 @@ func integrationDB(t *testing.T) *pgxpool.Pool {
 
 // integrationFixtures holds IDs created for a single test run.
 type integrationFixtures struct {
-	pool       *pgxpool.Pool
-	companyA   string
-	companyB   string
-	userA      string // granter in company A
+	pool         *pgxpool.Pool
+	companyA     string
+	companyB     string
+	userA        string // granter in company A
 	empPoslovoda string // poslovoda in company A
 	empRadnik    string // radnik in company A
 	empInzenjer  string // inzenjer in company A
 	empCrossco   string // poslovoda in company B
-	projectP1  string  // in company A
-	projectP2  string  // in company A
-	projectP3  string  // in company B (cross-company)
+	projectP1    string // in company A
+	projectP2    string // in company A
+	projectP3    string // in company B (cross-company)
 }
 
 func setupIntegrationFixtures(t *testing.T, pool *pgxpool.Pool) *integrationFixtures {
@@ -293,7 +293,7 @@ func TestIntegration_I05_CrossCompanyIsolation(t *testing.T) {
 	// uses the actual UUID mismatch to verify company scoping.)
 	actorWrongCompany := permissions.EvaluatorActor{
 		EmployeeID: f.empPoslovoda, // same employee UUID
-		CompanyID:  f.companyB,    // different company
+		CompanyID:  f.companyB,     // different company
 		Role:       "poslovoda",
 		Active:     true,
 	}
