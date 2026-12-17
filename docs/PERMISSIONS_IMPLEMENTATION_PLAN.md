@@ -743,7 +743,18 @@ Deliverables:
 
 **N+1 avoidance in `EvaluateBatch`:** `GetActiveForEmployee` once + `GetAssignmentsForEmployee` once for assignment-restricted roles. Per-project assignment check is a map lookup (O(1)) after the batch load.
 
-**Test results (all 29 PASS):** T01–T23 as specified + 6 edge cases. Full module CI: `go build`, `go vet`, `go test ./...` — all clean.
+**Unit test results (all 29 PASS):** T01–T23 as specified + 6 edge cases. Full module CI: `go build`, `go vet`, `go test ./...` — all clean.
+
+**DB integration tests (all 6 PASS):** `evaluator_integration_test.go` — build tag `integration`, skipped by default. Run via `DB_HOST=postgres go test -tags integration -v ./permissions/...` on the same Docker network.
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| DB-I01 | `GetAssignmentsForEmployee` returns only 1 active company-scoped assignment | PASS |
+| DB-I02 | Inactive assignment denies; active assignment allows | PASS |
+| DB-I03 | Global deny override wins over project assignment | PASS |
+| DB-I04 | `EvaluateBatch` matches individual `Evaluate` for all projects | PASS |
+| DB-I05 | Cross-company actor isolated — cannot see other company's overrides | PASS |
+| DB-I06 | Revocation reflected immediately (no caching); `revoked_at >= created_at` verified | PASS |
 
 **No behavior changes.** No handler reads from the evaluator yet. Wiring into handlers is Phase 2.2B.
 
@@ -755,7 +766,7 @@ Replace inline `RequireRoles` guards in the first module (material purchases) wi
 
 Endpoints to create, list, and revoke permission overrides. See API Contract section above.
 
-**Rollback Phase 2.2A:** Delete `permissions/evaluator.go` and `permissions/evaluator_test.go`. Revert `dto/permissions.go` and `repositories/projects.go` additions. No DB changes.
+**Rollback Phase 2.2A:** Delete `permissions/evaluator.go`, `permissions/evaluator_test.go`, and `permissions/evaluator_integration_test.go`. Revert `dto/permissions.go` and `repositories/projects.go` additions. No DB changes.
 
 ---
 
