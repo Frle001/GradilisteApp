@@ -508,6 +508,34 @@ func (r *ProjectRepository) IsAssigned(ctx context.Context, companyID, projectID
 	return exists, nil
 }
 
+// GetAssignmentsForEmployee returns all active project assignments for an employee.
+// Called by the permission evaluator's EvaluateBatch to avoid an N+1 query pattern.
+func (r *ProjectRepository) GetAssignmentsForEmployee(ctx context.Context, companyID, employeeID string) ([]dto.ProjectAssignmentRef, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT project_id::text, role_on_project
+		FROM project_assignments
+		WHERE company_id  = $1::uuid
+		  AND employee_id = $2::uuid
+		  AND active      = true
+	`, companyID, employeeID)
+	if err != nil {
+		return nil, fmt.Errorf("projects.GetAssignmentsForEmployee: %w", err)
+	}
+	defer rows.Close()
+	var out []dto.ProjectAssignmentRef
+	for rows.Next() {
+		var ref dto.ProjectAssignmentRef
+		if err := rows.Scan(&ref.ProjectID, &ref.RoleOnProject); err != nil {
+			return nil, fmt.Errorf("projects.GetAssignmentsForEmployee scan: %w", err)
+		}
+		out = append(out, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("projects.GetAssignmentsForEmployee iterate: %w", err)
+	}
+	return out, nil
+}
+
 // ── Archive ───────────────────────────────────────────────────────────────────
 
 // GetStatus returns the current status of a project scoped to a company.
