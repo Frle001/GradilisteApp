@@ -19,31 +19,40 @@ export default function Home() {
       />
 
       {/* ── Circuit trace decoration ── */}
+      {/* viewBox 0 0 400 300 — preserveAspectRatio="none" stretches to fill the viewport */}
       <svg
         className="absolute inset-0 w-full h-full pointer-events-none select-none opacity-40"
         xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 400 300"
+        preserveAspectRatio="none"
         aria-hidden
       >
+        {/* top-left */}
         <path d="M 0 80 H 60 V 40 H 120" stroke="#32445E" strokeWidth="1" fill="none" />
         <circle cx="60" cy="80" r="3" fill="#32445E" />
         <circle cx="120" cy="40" r="2.5" fill="#F4B82F" fillOpacity="0.5" />
 
-        <path d="M calc(100% - 0px) 120 H calc(100% - 80px) V 60 H calc(100% - 160px)" stroke="#32445E" strokeWidth="1" fill="none" />
-        <circle cx="calc(100% - 80px)" cy="120" r="3" fill="#32445E" />
-        <circle cx="calc(100% - 160px)" cy="60" r="2.5" fill="#F4B82F" fillOpacity="0.5" />
+        {/* top-right (mirror: 400-0=400, 400-80=320, 400-160=240) */}
+        <path d="M 400 120 H 320 V 60 H 240" stroke="#32445E" strokeWidth="1" fill="none" />
+        <circle cx="320" cy="120" r="3" fill="#32445E" />
+        <circle cx="240" cy="60" r="2.5" fill="#F4B82F" fillOpacity="0.5" />
 
-        <path d="M 0 calc(100% - 100px) H 100 V calc(100% - 40px) H 180" stroke="#32445E" strokeWidth="1" fill="none" />
-        <circle cx="100" cy="calc(100% - 100px)" r="3" fill="#32445E" />
-        <circle cx="180" cy="calc(100% - 40px)" r="2.5" fill="#F4B82F" fillOpacity="0.4" />
+        {/* bottom-left (300-100=200, 300-40=260) */}
+        <path d="M 0 200 H 100 V 260 H 180" stroke="#32445E" strokeWidth="1" fill="none" />
+        <circle cx="100" cy="200" r="3" fill="#32445E" />
+        <circle cx="180" cy="260" r="2.5" fill="#F4B82F" fillOpacity="0.4" />
 
-        <path d="M calc(100% - 0px) calc(100% - 80px) H calc(100% - 100px) V calc(100% - 20px)" stroke="#32445E" strokeWidth="1" fill="none" />
-        <circle cx="calc(100% - 100px)" cy="calc(100% - 80px)" r="3" fill="#32445E" />
+        {/* bottom-right (300-80=220, 400-100=300, 300-20=280) */}
+        <path d="M 400 220 H 300 V 280" stroke="#32445E" strokeWidth="1" fill="none" />
+        <circle cx="300" cy="220" r="3" fill="#32445E" />
 
-        <path d="M 0 50% H 60 V calc(50% - 30px)" stroke="#32445E" strokeWidth="1" fill="none" />
-        <circle cx="60" cy="50%" r="2.5" fill="#F4B82F" fillOpacity="0.3" />
+        {/* middle-left (50%=150, 50%-30=120) */}
+        <path d="M 0 150 H 60 V 120" stroke="#32445E" strokeWidth="1" fill="none" />
+        <circle cx="60" cy="150" r="2.5" fill="#F4B82F" fillOpacity="0.3" />
 
-        <path d="M calc(100%) 50% H calc(100% - 60px) V calc(50% + 30px)" stroke="#32445E" strokeWidth="1" fill="none" />
-        <circle cx="calc(100% - 60px)" cy="50%" r="2.5" fill="#F4B82F" fillOpacity="0.3" />
+        {/* middle-right (400-60=340, 50%+30=180) */}
+        <path d="M 400 150 H 340 V 180" stroke="#32445E" strokeWidth="1" fill="none" />
+        <circle cx="340" cy="150" r="2.5" fill="#F4B82F" fillOpacity="0.3" />
       </svg>
 
       {/* ── Main content ── */}
