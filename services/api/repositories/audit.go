@@ -3,8 +3,10 @@ package repositories
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -69,6 +71,48 @@ func (r *AuditRepository) Log(ctx context.Context, p AuditParams) {
 	if err != nil {
 		log.Printf("audit: insert failed (action=%s): %v", p.Action, err)
 	}
+}
+
+// LogWithTx inserts an audit_logs record within the given transaction.
+// Unlike Log, errors are returned so the caller can roll back the transaction.
+func (r *AuditRepository) LogWithTx(ctx context.Context, tx pgx.Tx, p AuditParams) error {
+	oldJSON, err := auditMarshal(p.OldData)
+	if err != nil {
+		return fmt.Errorf("audit: marshal old_data: %w", err)
+	}
+	newJSON, err := auditMarshal(p.NewData)
+	if err != nil {
+		return fmt.Errorf("audit: marshal new_data: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_logs (
+			company_id, user_id, employee_id,
+			action, entity_type, entity_id,
+			old_data, new_data,
+			ip_address, user_agent
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid,
+			$4, $5, $6::uuid,
+			$7::jsonb, $8::jsonb,
+			$9, $10
+		)
+	`,
+		p.CompanyID,
+		p.UserID,
+		p.EmployeeID,
+		p.Action,
+		p.EntityType,
+		p.EntityID,
+		oldJSON,
+		newJSON,
+		auditNullString(p.IPAddress),
+		auditNullString(p.UserAgent),
+	)
+	if err != nil {
+		return fmt.Errorf("audit: insert with tx failed (action=%s): %w", p.Action, err)
+	}
+	return nil
 }
 
 func auditMarshal(v interface{}) ([]byte, error) {

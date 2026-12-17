@@ -50,6 +50,18 @@ type RevokePermissionOverrideRequest struct {
 	RevokedByUserID string `json:"revoked_by"` // set from JWT, not body
 }
 
+// CreateOverrideHTTPRequest is the request body for POST /api/employees/:id/permissions.
+// The target employee ID is taken from the URL path, not this struct.
+type CreateOverrideHTTPRequest struct {
+	PermissionKey    string     `json:"permission_key"     binding:"required"`
+	Effect           string     `json:"effect"             binding:"required"`
+	ProjectID        *string    `json:"project_id"`
+	ValidFrom        *time.Time `json:"valid_from"`
+	ValidUntil       *time.Time `json:"valid_until"`
+	Reason           *string    `json:"reason"`
+	ReplaceExpiredID *string    `json:"replace_expired_id"` // when replacing an expired override
+}
+
 // ProjectAssignmentRef is a minimal assignment record used by the permission
 // evaluator. It carries only what the evaluator needs to avoid importing
 // the full repositories package.

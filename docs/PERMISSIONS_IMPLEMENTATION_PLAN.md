@@ -1066,3 +1066,121 @@ Each row shows:
 ---
 
 *Plan produced by read-only code analysis (initial version). Phase 1.1 implemented on branch `feat/permissions-phase-1-security` (commits `eee141d`, `d193133`) — merged to main as `59c0d5b`. Phase 1.2 implemented on branch `feat/permissions-phase-1-multi-poslovoda` (commits `29af5e9`, `d82a059` + review corrections) — pending merge review. Migration 042 applies a single `DROP INDEX IF EXISTS` — safe to apply before or after deploy.*
+
+---
+
+## Phase 2.2B — Permission Management API
+
+**Branch:** `feat/permissions-phase-2-management-api`  
+**Base commit:** `ed9e7a0` (post-merge gofmt fix on main after Phase 2.2A merge)  
+**Status:** Complete — awaiting review before push/merge
+
+### What was built
+
+| File | Change |
+|------|--------|
+| `repositories/audit.go` | Added `LogWithTx` — synchronous audit insert within a caller-provided `pgx.Tx` |
+| `repositories/permission_overrides.go` | Added `CreateWithTx`, `RevokeWithTx`, `ReplaceExpiredWithTx`, `ListHistory`; added `ErrOverrideAlreadyRevoked` sentinel |
+| `dto/permissions.go` | Added `CreateOverrideHTTPRequest` for HTTP POST body (employee ID from URL) |
+| `services/permissions.go` | New `PermissionManagementService` with `GrantOverride`, `RevokeOverride`, `ListActiveOverrides`, `ListHistory`, `EffectivePermissions`, `GetCatalogue` |
+| `handlers/permissions.go` | New `PermissionHandler` with 6 endpoint methods and `respondPermError` mapper |
+| `routes/permissions.go` | New `RegisterPermissionRoutes` mounting catalogue + per-employee endpoints |
+| `main.go` | Wired `overrideRepo`, `permEval`, `permSvc`, `permHandler`, `RegisterPermissionRoutes` |
+| `services/permissions_test.go` | 29 unit tests covering all validation paths |
+| `handlers/permissions_test.go` | Error-code mapping tests for `respondPermError` |
+
+### API endpoints registered
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/permissions/catalogue` | any authenticated | Returns all catalogue definitions |
+| `GET` | `/api/employees/:id/permissions` | direktor, inzenjer | Active overrides for employee |
+| `GET` | `/api/employees/:id/permissions/effective` | direktor, inzenjer | Evaluated permissions preview (optional `?project_id=`) |
+| `POST` | `/api/employees/:id/permissions` | direktor, inzenjer | Grant or replace-expired override |
+| `DELETE` | `/api/employees/:id/permissions/:overrideId` | direktor, inzenjer | Revoke override |
+| `GET` | `/api/employees/:id/permissions/history` | direktor, inzenjer | Full override history (active + revoked) |
+
+### Business rules enforced
+
+- Target role restricted to `poslovoda` or `radnik` (others return 403 `protected_role`)
+- Self-modification blocked (actor cannot target their own employee record)
+- Catalogue ceiling constraint enforced at service layer
+- AllowGrant / AllowDeny catalogue flags enforced
+- Scope/projectID consistency enforced
+- Project must exist in company and have `status = 'active'`
+- Permission mutations commit atomically with audit log via `LogWithTx` (not fire-and-forget)
+- Already-revoked overrides return 409 with `error_code: already_revoked`
+- Duplicate active/scheduled override returns 409 with `error_code: conflict`
+
+### CI results (pre-commit)
+
+| Check | Result |
+|-------|--------|
+| `go build ./...` | PASS |
+| `go vet ./...` | PASS |
+| `go test ./...` | PASS (all packages) |
+| `gofmt -l` (new/modified files, Linux Docker) | PASS (clean) |
+| `git diff --check` | PASS |
+| `npx tsc --noEmit` | PASS |
+| `npx next build` | PASS |
+
+### Constraints respected
+
+- Existing operational authorization paths not modified
+- No physical permission deletion implemented
+- No asynchronous audit logging for permission changes
+- No new DB migrations required
+
+---
+
+## Phase 2.2B — DB integration tests (follow-up)
+
+**Date:** 2026-12-17  
+**Commits:** `a7c4d57` (Phase 2.2B implementation), `ad1645a` (service-level duration guard), follow-up commit (integration tests)  
+**Branch:** `feat/permissions-phase-2-management-api`
+
+### File created
+
+`services/api/services/permissions_integration_test.go` — 10 scenarios (DB-M01 through DB-M10).  
+Build tag: `//go:build integration`. Package: `services` (access to unexported interfaces required).
+
+### Test results (Docker, DB_HOST=postgres)
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| DB-M01 | Successful grant commits override + audit atomically | PASS |
+| DB-M02 | Forced audit failure rolls back permission grant | PASS |
+| DB-M03 | Forced audit failure during revocation preserves active override | PASS |
+| DB-M04 | Expired replacement preserves history, creates exactly 1 new active | PASS |
+| DB-M05 | Forced audit failure during replacement rolls back entire replacement | PASS |
+| DB-M06 | Concurrent duplicate grant blocked by DB unique partial index | PASS |
+| DB-M07 | Concurrent revocation — 1 success, exactly 1 audit record | PASS |
+| DB-M08 | Cross-company revocation blocked; no DB side effects | PASS |
+| DB-M09 | 365-day cap enforced at service level before any DB mutation | PASS |
+| DB-M10 | Evaluator correctly reflects grant and subsequent revoke | PASS |
+
+### How to run locally
+
+```sh
+# From host (host-mapped Docker port — requires pg_hba.conf compatible auth)
+DB_HOST=localhost go test -tags integration -v ./services/... -run TestMgmtIntegration
+
+# Inside Docker on the same network (recommended — avoids SCRAM-SHA-256 SASL issue on Windows)
+docker run --rm --network projektgradiliste_default \
+  -v "$(pwd)/services/api:/app" -w /app \
+  -e DB_HOST=postgres \
+  golang:1.25 go test -tags integration -v ./services/... -run TestMgmtIntegration
+
+# Full DSN
+DATABASE_URL=postgres://user:pass@host:5432/db go test -tags integration -v ./services/... -run TestMgmtIntegration
+```
+
+No credentials appear in source; defaults match `docker-compose.yml`. In CI, inject `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` as environment variables.
+
+### Design notes
+
+- `failingAuditRepo` injects audit errors to verify atomicity; it implements the unexported `permAuditRepo` interface from within `package services`.
+- Real repository implementations (`repositories.NewPermissionOverrideRepository`, `NewEmployeeRepository`, `NewProjectRepository`, `NewAuditRepository`) are used throughout — no mock transactions.
+- Each test has isolated fixture data (separate company UUIDs) deleted by `t.Cleanup` via `DELETE FROM companies WHERE id = ...` cascade.
+- Concurrent tests (M06, M07) use goroutines; each goroutine acquires a separate pool connection. The DB unique partial index and `SELECT FOR UPDATE` enforce serialization.
+- Evaluator (`Phase 2.2A`) reused unchanged for `EffectivePermissions` preview
