@@ -1370,3 +1370,125 @@ Existing `permissions/evaluator_integration_test.go` tests re-run against Docker
 - No production data modified
 - No permissions broadened (only enforcement wired to existing catalogue definition)
 - Audit logging nil-guard does not affect production path
+
+---
+
+## Phase 4.2 — Daily Reports Permission Enforcement
+
+**Branch:** `feat/permissions-phase-4-daily-reports`
+**Date:** 2026-12-17
+**Status:** Complete — awaiting review before push/merge
+
+### What was built
+
+Wires the `PermissionEvaluator` into the daily reports module so that `daily_reports.create` and `daily_reports.edit_own` overrides (grants, denials, temporary, project-scoped) have operational effect. Marks both keys `Enforced: true` in the catalogue.
+
+### Files changed
+
+| File | Change |
+|------|--------|
+| `services/api/permissions/catalogue.go` | Set `Enforced: true` on `DailyReportCreate` and `DailyReportEditOwn` |
+| `services/api/services/daily_reports_service.go` | Injected `PermissionEvaluator`; added `ErrDailyReportNotPermitted` sentinel; added `drCreatePermitted` helper; `GetFormData` uses `EvaluateBatch` to filter projects + stale scope re-check; `Create` evaluates `daily_reports.create` per-project; `Update` evaluates `daily_reports.edit_own` globally before ownership check |
+| `services/api/handlers/daily_reports.go` | Mapped `ErrDailyReportNotPermitted` → HTTP 403 "Nemate ovlast za kreiranje izvještaja za ovaj projekt"; mapped `ErrForbidden` → HTTP 403 "Pristup odbijen" |
+| `services/api/main.go` | Moved `drSvc` / `drHandler` initialization to after `permEval` creation; passes `permEval` to `NewDailyReportService` |
+| `services/api/services/daily_reports_service_test.go` | Added `defaultAllowEval()` helper; updated `newDrSvc` and `newDrSvcWithEffects` to pass evaluator; added `newDrSvcWithEval` constructor; added 21 new Phase 4.2 permission tests (TC-DR-PE-01 through TC-DR-PE-21) |
+| `services/api/services/material_purchases_service_test.go` | Added `evaluateFn` field to `mockEval` for per-request routing; removed `DailyReportCreate` and `DailyReportEditOwn` from TC-22 "not enforced" list (both are now enforced) |
+| `apps/web/app/dashboard/daily-reports/new/page.tsx` | Added 403 detection in `loadFormData` and `handleSubmit`; added revocation banner (amber, `AlertTriangle`); added empty-projects notice; conditionally renders form only when `formData.projects.length > 0`; offline outbox path checks `failedEntry.lastError` for '403'/'ovlast' and triggers reload |
+| `apps/web/app/dashboard/daily-reports/[id]/edit/page.tsx` | Catches 403 from `apiClient.put` in `handleSubmit` and redirects to report view page |
+
+### Baseline policy — poslovoda and `daily_reports.create`
+
+`daily_reports.create` is `ScopeProject`. The evaluator's `roleRequiresAssignment` returns `true` for poslovoda, meaning without an assignment the evaluator returns `SourceNoPermission` (not `SourceRoleDefault`). However, the existing daily reports baseline is that poslovoda can create reports for **any** active project without a project assignment.
+
+To preserve this baseline while enabling explicit deny overrides, the helper `drCreatePermitted` is used instead of a plain `dec.Allowed` check:
+
+```go
+func drCreatePermitted(dec permissions.PermissionDecision) bool {
+    return dec.Allowed || dec.Source == permissions.SourceNoPermission
+}
+```
+
+Semantics:
+| Source | `dec.Allowed` | `drCreatePermitted` | Meaning |
+|--------|--------------|---------------------|---------|
+| `SourceNoPermission` | false | **true** | Baseline — no override exists; role default applies |
+| `SourceExplicitDeny` | false | false | Override explicitly blocks this project |
+| `SourceExplicitGrant` | true | true | Override explicitly allows |
+| `SourceRoleDefault` | true | true | Direktor/inženjer — always allowed |
+| `SourceAssignment` | true | true | Assignment-based allow |
+| `SourceRepositoryError` | false | false | Fail-closed on DB error |
+
+For `daily_reports.edit_own` (`ScopeGlobal`): poslovoda receives `SourceRoleDefault → Allowed: true` without any assignment check. The `!dec.Allowed` check correctly captures only explicit denials.
+
+### Authorization behavior changes
+
+| Scenario | Before | After |
+|----------|--------|-------|
+| Poslovoda — any active project (no override) | Allowed (no check) | Allowed (SourceNoPermission → drCreatePermitted) |
+| Poslovoda — any active project, explicit deny | Allowed (no check) | Denied (SourceExplicitDeny) |
+| Poslovoda — any active project, explicit grant | Allowed (no check) | Allowed (SourceExplicitGrant) — same, but now observable |
+| Direktor/inženjer — any active project | Allowed (no check) | Allowed (SourceRoleDefault) — identical baseline |
+| Direktor/inženjer — explicit deny | Allowed (no check) | Denied (SourceExplicitDeny) |
+| Any write-role — `edit_own`, role default | Allowed | Allowed (SourceRoleDefault) |
+| Any write-role — `edit_own`, explicit deny | Allowed | Denied (SourceExplicitDeny) |
+| Edit permission check vs ownership check order | Ownership checked first | Permission checked first; ownership check preserved after |
+
+### Unit test results (TC-DR-PE-01 through TC-DR-PE-21)
+
+All 21 tests PASS:
+
+| Test | Scenario |
+|------|----------|
+| PE-01 | SourceNoPermission preserved as baseline allowed (GetFormData) |
+| PE-02 | ExplicitDeny excludes project (GetFormData) |
+| PE-03 | RoleDefault includes project (GetFormData) |
+| PE-04 | Stale scope re-check: ExplicitDeny → ErrForbidden (GetFormData with projectID) |
+| PE-05 | Stale scope re-check: SourceNoPermission → allowed (GetFormData with projectID) |
+| PE-06 | SourceNoPermission allowed in Create (preserves baseline) |
+| PE-07 | SourceRoleDefault allowed in Create |
+| PE-08 | ExplicitGrant allowed in Create |
+| PE-09 | ExplicitDeny → ErrDailyReportNotPermitted in Create; repo.Create not called |
+| PE-10 | SourceRepositoryError → fail-closed in Create |
+| PE-11 | edit_own SourceRoleDefault → allowed, proceeds to ownership check (Update) |
+| PE-12 | edit_own ExplicitDeny → ErrDailyReportForbidden (Update) |
+| PE-13 | Permission check runs before ownership check (Update) |
+| PE-14 | Approved report still returns ErrDailyReportNotEditable (Update, existing behavior) |
+| PE-15 | Poslovoda editing another's report → ErrDailyReportForbidden (Update, ownership check) |
+| PE-16 | Denied Create leaves no side effects (repo.Create not called) |
+| PE-17 | Mixed decisions: 1 allowed + 1 SourceNoPermission + 1 denied → 2 included (GetFormData) |
+| PE-18 | ErrDailyReportNotPermitted sentinel defined and distinct from ErrDailyReportForbidden |
+| PE-19 | Catalogue DailyReportCreate.Enforced == true |
+| PE-20 | Catalogue DailyReportEditOwn.Enforced == true |
+| PE-21 | Batch dropdown eligibility matches individual write authorization |
+
+### CI results
+
+| Check | Result |
+|-------|--------|
+| `go build ./...` | PASS |
+| `go vet ./...` | PASS |
+| `go test ./... -timeout 60s` (all packages) | PASS |
+| `npx tsc --noEmit` | PASS |
+
+`gofmt` and `next build` require the Linux environment (CI) and are not run from Windows to avoid a concurrent `next dev` conflict. Pre-commit CI will verify these.
+
+### Verification checklist
+
+1. **Poslovoda baseline preserved**: All active projects remain available to poslovoda in the form dropdown when no override exists. `drCreatePermitted` returns `true` for `SourceNoPermission`. Verified by PE-01, PE-05, PE-06. ✓
+2. **Explicit deny has operational effect**: A deny override blocks a specific project from the dropdown and returns 403 at submission. Verified by PE-02, PE-04, PE-09, PE-16. ✓
+3. **Direktor/inženjer baseline unchanged**: Both roles receive `SourceRoleDefault → Allowed: true` from the evaluator. Verified by PE-03, PE-07, PE-08 (grant), PE-21. ✓
+4. **edit_own permission check order**: The Update path checks `edit_own` before the ownership check, so an explicit deny short-circuits without a DB read for the report author. Verified by PE-12, PE-13. ✓
+5. **Existing ownership/approval checks preserved**: PE-14 (approved report → ErrDailyReportNotEditable) and PE-15 (wrong owner → ErrDailyReportForbidden) confirm prior behavior is unaffected. ✓
+6. **Fail-closed on repository error**: `SourceRepositoryError` causes `drCreatePermitted` to return `false`. Verified by PE-10. ✓
+7. **Catalogue enforcement flags**: `DailyReportCreate.Enforced = true`, `DailyReportEditOwn.Enforced = true`. TC-22 updated to reflect these are now enforced. Verified by PE-19, PE-20. ✓
+8. **Frontend 403 handling**: `new/page.tsx` shows revocation banner and clears form on 403; edit `[id]/page.tsx` redirects to view on 403. No crash path. ✓
+9. **No push or merge performed**: Changes committed to `feat/permissions-phase-4-daily-reports` only. ✓
+
+### Constraints respected
+
+- No push or merge performed
+- No Phase 4.3 started
+- No existing migration history modified
+- No production data modified
+- No permissions broadened (only enforcement wired to existing catalogue definitions)
+- No new DB migrations required

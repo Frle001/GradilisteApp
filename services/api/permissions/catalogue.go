@@ -168,6 +168,7 @@ var catalogue = []Definition{
 		Ceiling:       "",
 		AllowGrant:    true,
 		AllowDeny:     true,
+		Enforced:      true,
 	},
 	{
 		Key:           DailyReportEditOwn,
@@ -178,6 +179,7 @@ var catalogue = []Definition{
 		Ceiling:       "",
 		AllowGrant:    true,
 		AllowDeny:     true,
+		Enforced:      true,
 	},
 	{
 		Key:           WorkerHoursSubmitOwn,

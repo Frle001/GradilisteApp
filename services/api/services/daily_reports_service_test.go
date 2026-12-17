@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/gradiliste/api/dto"
+	"github.com/gradiliste/api/permissions"
 	"github.com/gradiliste/api/repositories"
 )
 
@@ -185,12 +186,33 @@ func (m *mockMaterialEffectsRepo) ValidateAndApply(
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// defaultAllowEval returns a mockEval that permits everything — used to keep
+// existing tests unaffected by the newly-added permission checks in Create/Update.
+func defaultAllowEval() *mockEval {
+	return &mockEval{
+		batchDefaultAllow: true,
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: true,
+			Source:  permissions.SourceRoleDefault,
+		},
+	}
+}
+
 func newDrSvc(repo *mockDrRepo) *DailyReportService {
 	return &DailyReportService{
 		db:        &schedTxBeginner{tx: &schedMockTx{}},
 		drRepo:    repo,
 		auditRepo: &mockAuditLog{},
-		// materialEffectsRepo is nil — none of the Create/Update tests exercise Approve
+		permEval:  defaultAllowEval(),
+	}
+}
+
+func newDrSvcWithEval(repo *mockDrRepo, eval *mockEval) *DailyReportService {
+	return &DailyReportService{
+		db:        &schedTxBeginner{tx: &schedMockTx{}},
+		drRepo:    repo,
+		auditRepo: &mockAuditLog{},
+		permEval:  eval,
 	}
 }
 
@@ -200,6 +222,7 @@ func newDrSvcWithEffects(repo *mockDrRepo, fx *mockMaterialEffectsRepo) *DailyRe
 		drRepo:              repo,
 		auditRepo:           &mockAuditLog{},
 		materialEffectsRepo: fx,
+		permEval:            defaultAllowEval(),
 	}
 }
 
@@ -1458,5 +1481,489 @@ func TestDailyReport_Create_DemontazaZeroStockAllowed(t *testing.T) {
 	}
 	if !created {
 		t.Error("expected drRepo.Create to be called for demontaza of zero-stock material")
+	}
+}
+
+// ── Tests: Phase 4.2 permission evaluator integration ────────────────────────
+
+// TC-DR-PE-01: GetFormData — SourceNoPermission preserved as baseline allowed.
+// A poslovoda without an override and without a project assignment gets
+// SourceNoPermission from the evaluator; the service must still include the
+// project because the existing daily reports baseline has no assignment gate.
+func TestDailyReport_GetFormData_SourceNoPermissionPreservesBaseline(t *testing.T) {
+	pid := "p-1"
+	eval := &mockEval{
+		batchResults: map[string]permissions.PermissionDecision{
+			"p-1": {Allowed: false, Source: permissions.SourceNoPermission, ProjectID: &pid},
+		},
+	}
+	repo := &mockDrRepo{
+		getActiveProjectsFn: func(_ context.Context, _ string) ([]dto.FormDataProject, error) {
+			return []dto.FormDataProject{{ID: "p-1", Name: "Alpha"}}, nil
+		},
+	}
+	fd, err := newDrSvcWithEval(repo, eval).GetFormData(context.Background(), "co-1", "emp-poslovoda", "poslovoda", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(fd.Projects) != 1 {
+		t.Errorf("SourceNoPermission should preserve baseline: want 1 project, got %d", len(fd.Projects))
+	}
+}
+
+// TC-DR-PE-02: GetFormData — SourceExplicitDeny excludes the project.
+func TestDailyReport_GetFormData_ExplicitDenyExcludesProject(t *testing.T) {
+	p1, p2 := "p-1", "p-2"
+	eval := &mockEval{
+		batchResults: map[string]permissions.PermissionDecision{
+			"p-1": {Allowed: false, Source: permissions.SourceExplicitDeny, ProjectID: &p1},
+			"p-2": {Allowed: true, Source: permissions.SourceRoleDefault, ProjectID: &p2},
+		},
+	}
+	repo := &mockDrRepo{
+		getActiveProjectsFn: func(_ context.Context, _ string) ([]dto.FormDataProject, error) {
+			return []dto.FormDataProject{
+				{ID: "p-1", Name: "Denied"},
+				{ID: "p-2", Name: "Allowed"},
+			}, nil
+		},
+	}
+	fd, err := newDrSvcWithEval(repo, eval).GetFormData(context.Background(), "co-1", "emp-1", "poslovoda", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(fd.Projects) != 1 {
+		t.Errorf("want 1 project (p-2 only), got %d", len(fd.Projects))
+	}
+	if len(fd.Projects) == 1 && fd.Projects[0].ID != "p-2" {
+		t.Errorf("expected only p-2 in result, got %s", fd.Projects[0].ID)
+	}
+}
+
+// TC-DR-PE-03: GetFormData — SourceRoleDefault (direktor) includes project.
+func TestDailyReport_GetFormData_RoleDefaultIncludesProject(t *testing.T) {
+	pid := "p-1"
+	eval := &mockEval{
+		batchResults: map[string]permissions.PermissionDecision{
+			"p-1": {Allowed: true, Source: permissions.SourceRoleDefault, ProjectID: &pid},
+		},
+	}
+	repo := &mockDrRepo{
+		getActiveProjectsFn: func(_ context.Context, _ string) ([]dto.FormDataProject, error) {
+			return []dto.FormDataProject{{ID: "p-1", Name: "Alpha"}}, nil
+		},
+	}
+	fd, err := newDrSvcWithEval(repo, eval).GetFormData(context.Background(), "co-1", "emp-d", "direktor", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(fd.Projects) != 1 {
+		t.Errorf("want 1 project, got %d", len(fd.Projects))
+	}
+}
+
+// TC-DR-PE-04: GetFormData — projectID re-check: explicit deny → ErrForbidden.
+func TestDailyReport_GetFormData_ScopeRecheck_ExplicitDeny_ReturnsForbidden(t *testing.T) {
+	pid := "p-1"
+	eval := &mockEval{
+		batchResults: map[string]permissions.PermissionDecision{
+			"p-1": {Allowed: false, Source: permissions.SourceExplicitDeny, ProjectID: &pid},
+		},
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceExplicitDeny,
+		},
+	}
+	repo := &mockDrRepo{
+		getActiveProjectsFn: func(_ context.Context, _ string) ([]dto.FormDataProject, error) {
+			return []dto.FormDataProject{}, nil
+		},
+	}
+	_, err := newDrSvcWithEval(repo, eval).GetFormData(context.Background(), "co-1", "emp-1", "poslovoda", "p-1")
+	if !errors.Is(err, ErrForbidden) {
+		t.Errorf("want ErrForbidden when evaluator explicitly denies the project scope, got %v", err)
+	}
+}
+
+// TC-DR-PE-05: GetFormData — projectID re-check: SourceNoPermission → allowed.
+func TestDailyReport_GetFormData_ScopeRecheck_SourceNoPermission_Allowed(t *testing.T) {
+	eval := &mockEval{
+		batchDefaultAllow: true,
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceNoPermission,
+		},
+	}
+	repo := &mockDrRepo{
+		getActiveProjectsFn: func(_ context.Context, _ string) ([]dto.FormDataProject, error) {
+			return []dto.FormDataProject{{ID: "p-1", Name: "Alpha"}}, nil
+		},
+		getMaterialsForProjectFn: func(_ context.Context, _, _ string) ([]dto.FormDataMaterial, error) {
+			return []dto.FormDataMaterial{}, nil
+		},
+	}
+	_, err := newDrSvcWithEval(repo, eval).GetFormData(context.Background(), "co-1", "emp-poslovoda", "poslovoda", "p-1")
+	if err != nil {
+		t.Fatalf("SourceNoPermission on scope re-check should be allowed, got %v", err)
+	}
+}
+
+// TC-DR-PE-06: Create — SourceNoPermission preserves existing baseline; repo.Create called.
+func TestDailyReport_Create_SourceNoPermissionAllowed(t *testing.T) {
+	created := false
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceNoPermission,
+		},
+	}
+	repo := &mockDrRepo{
+		getProjectStatusFn: func(_ context.Context, _, _ string) (string, error) { return "active", nil },
+		createFn: func(_ context.Context, _ pgx.Tx, _, _, _, _ string, _ dto.CreateDailyReportRequest) (string, error) {
+			created = true
+			return "report-baseline", nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err := newDrSvcWithEval(repo, eval).Create(context.Background(), "co-1", "user-1", "emp-1", "poslovoda", req)
+	if err != nil {
+		t.Fatalf("SourceNoPermission should preserve create baseline, got %v", err)
+	}
+	if !created {
+		t.Error("expected drRepo.Create to be called")
+	}
+}
+
+// TC-DR-PE-07: Create — SourceRoleDefault (direktor) is allowed.
+func TestDailyReport_Create_RoleDefaultAllowed(t *testing.T) {
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: true, Source: permissions.SourceRoleDefault,
+		},
+	}
+	repo := &mockDrRepo{
+		getProjectStatusFn: func(_ context.Context, _, _ string) (string, error) { return "active", nil },
+	}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err := newDrSvcWithEval(repo, eval).Create(context.Background(), "co-1", "user-1", "emp-d", "direktor", req)
+	if err != nil {
+		t.Fatalf("SourceRoleDefault should allow creation, got %v", err)
+	}
+}
+
+// TC-DR-PE-08: Create — SourceExplicitGrant is allowed.
+func TestDailyReport_Create_ExplicitGrantAllowed(t *testing.T) {
+	overrideID := "override-123"
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: true, Source: permissions.SourceExplicitGrant, MatchedOverrideID: &overrideID,
+		},
+	}
+	repo := &mockDrRepo{
+		getProjectStatusFn: func(_ context.Context, _, _ string) (string, error) { return "active", nil },
+	}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err := newDrSvcWithEval(repo, eval).Create(context.Background(), "co-1", "user-1", "emp-1", "poslovoda", req)
+	if err != nil {
+		t.Fatalf("SourceExplicitGrant should allow creation, got %v", err)
+	}
+}
+
+// TC-DR-PE-09: Create — SourceExplicitDeny → ErrDailyReportNotPermitted; repo.Create not called.
+func TestDailyReport_Create_ExplicitDenyBlocked(t *testing.T) {
+	createCalled := false
+	overrideID := "override-deny"
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceExplicitDeny, MatchedOverrideID: &overrideID,
+		},
+	}
+	repo := &mockDrRepo{
+		getProjectStatusFn: func(_ context.Context, _, _ string) (string, error) { return "active", nil },
+		createFn: func(_ context.Context, _ pgx.Tx, _, _, _, _ string, _ dto.CreateDailyReportRequest) (string, error) {
+			createCalled = true
+			return "should-not-be-called", nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err := newDrSvcWithEval(repo, eval).Create(context.Background(), "co-1", "user-1", "emp-1", "poslovoda", req)
+	if !errors.Is(err, ErrDailyReportNotPermitted) {
+		t.Errorf("want ErrDailyReportNotPermitted, got %v", err)
+	}
+	if createCalled {
+		t.Error("drRepo.Create must not be called when permission is explicitly denied")
+	}
+}
+
+// TC-DR-PE-10: Create — SourceRepositoryError → blocked (fail closed).
+func TestDailyReport_Create_RepositoryErrorFailsClosed(t *testing.T) {
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceRepositoryError,
+		},
+	}
+	repo := &mockDrRepo{}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err := newDrSvcWithEval(repo, eval).Create(context.Background(), "co-1", "user-1", "emp-1", "poslovoda", req)
+	if !errors.Is(err, ErrDailyReportNotPermitted) {
+		t.Errorf("SourceRepositoryError should fail closed with ErrDailyReportNotPermitted, got %v", err)
+	}
+}
+
+// TC-DR-PE-11: Update — edit_own SourceRoleDefault → allowed; proceeds to ownership check.
+func TestDailyReport_Update_EditOwnRoleDefaultAllowed(t *testing.T) {
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: true, Source: permissions.SourceRoleDefault,
+		},
+	}
+	report := &dto.DailyReportDetail{}
+	repo := &mockDrRepo{
+		getByIDForEditFn: func(_ context.Context, _, _ string) (string, string, string, error) {
+			return "submitted", "emp-poslovoda", "p-1", nil
+		},
+		getProjectStatusFn: func(_ context.Context, _, _ string) (string, error) { return "active", nil },
+		getByIDFn: func(_ context.Context, _, _ string) (*dto.DailyReportDetail, error) {
+			return report, nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err := newDrSvcWithEval(repo, eval).Update(context.Background(), "report-1", "co-1", "user-1", "emp-poslovoda", "poslovoda", req)
+	if err != nil {
+		t.Fatalf("edit_own SourceRoleDefault should allow update for the report owner, got %v", err)
+	}
+}
+
+// TC-DR-PE-12: Update — edit_own SourceExplicitDeny → ErrDailyReportForbidden.
+func TestDailyReport_Update_EditOwnExplicitDenyBlocked(t *testing.T) {
+	overrideID := "deny-edit-own"
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceExplicitDeny, MatchedOverrideID: &overrideID,
+		},
+	}
+	repo := &mockDrRepo{
+		getByIDForEditFn: func(_ context.Context, _, _ string) (string, string, string, error) {
+			return "submitted", "emp-poslovoda", "p-1", nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err := newDrSvcWithEval(repo, eval).Update(context.Background(), "report-1", "co-1", "user-1", "emp-poslovoda", "poslovoda", req)
+	if !errors.Is(err, ErrDailyReportForbidden) {
+		t.Errorf("edit_own explicit deny: want ErrDailyReportForbidden, got %v", err)
+	}
+}
+
+// TC-DR-PE-13: Update — permission check runs before ownership check.
+// Ensures an explicitly-denied caller gets ErrDailyReportForbidden without
+// the service leaking which report or owner is involved.
+func TestDailyReport_Update_PermissionCheckPrecedesOwnershipCheck(t *testing.T) {
+	ownershipChecked := false
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceExplicitDeny,
+		},
+	}
+	repo := &mockDrRepo{
+		getByIDForEditFn: func(_ context.Context, _, _ string) (string, string, string, error) {
+			return "submitted", "emp-other-poslovoda", "p-1", nil
+		},
+		getProjectStatusFn: func(_ context.Context, _, _ string) (string, error) {
+			ownershipChecked = true // should not be reached
+			return "active", nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{ProjectID: "p-1", ReportDate: drTodayStr(), Activities: []dto.ActivityInput{vtkActivity()}}
+	_, err := newDrSvcWithEval(repo, eval).Update(context.Background(), "report-1", "co-1", "user-1", "emp-caller", "poslovoda", req)
+	if !errors.Is(err, ErrDailyReportForbidden) {
+		t.Errorf("want ErrDailyReportForbidden from permission check, got %v", err)
+	}
+	if ownershipChecked {
+		t.Error("ownership / project-status check must not run when permission is denied")
+	}
+}
+
+// TC-DR-PE-14: Update — approved report → ErrDailyReportNotEditable (existing behavior preserved).
+func TestDailyReport_Update_ApprovedReport_StillNotEditable(t *testing.T) {
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{Allowed: true, Source: permissions.SourceRoleDefault},
+	}
+	repo := &mockDrRepo{
+		getByIDForEditFn: func(_ context.Context, _, _ string) (string, string, string, error) {
+			return "approved", "emp-poslovoda", "p-1", nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{ProjectID: "p-1", ReportDate: drTodayStr(), Activities: []dto.ActivityInput{vtkActivity()}}
+	_, err := newDrSvcWithEval(repo, eval).Update(context.Background(), "report-1", "co-1", "user-1", "emp-poslovoda", "poslovoda", req)
+	if !errors.Is(err, ErrDailyReportNotEditable) {
+		t.Errorf("approved report must still return ErrDailyReportNotEditable, got %v", err)
+	}
+}
+
+// TC-DR-PE-15: Update — poslovoda editing another's report → ErrDailyReportForbidden.
+func TestDailyReport_Update_PoslovodaEditingOtherReport_Forbidden(t *testing.T) {
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{Allowed: true, Source: permissions.SourceRoleDefault},
+	}
+	repo := &mockDrRepo{
+		getByIDForEditFn: func(_ context.Context, _, _ string) (string, string, string, error) {
+			return "submitted", "emp-other", "p-1", nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{ProjectID: "p-1", ReportDate: drTodayStr(), Activities: []dto.ActivityInput{vtkActivity()}}
+	_, err := newDrSvcWithEval(repo, eval).Update(context.Background(), "report-1", "co-1", "user-1", "emp-caller", "poslovoda", req)
+	if !errors.Is(err, ErrDailyReportForbidden) {
+		t.Errorf("poslovoda editing another's report: want ErrDailyReportForbidden, got %v", err)
+	}
+}
+
+// TC-DR-PE-16: Create — denied write leaves no side effects (no project mutation).
+func TestDailyReport_Create_DeniedLeavesNoSideEffects(t *testing.T) {
+	createCalled := false
+	eval := &mockEval{
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceExplicitDeny,
+		},
+	}
+	repo := &mockDrRepo{
+		createFn: func(_ context.Context, _ pgx.Tx, _, _, _, _ string, _ dto.CreateDailyReportRequest) (string, error) {
+			createCalled = true
+			return "should-not-be-called", nil
+		},
+	}
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  "p-1",
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, _ = newDrSvcWithEval(repo, eval).Create(context.Background(), "co-1", "user-1", "emp-1", "poslovoda", req)
+	if createCalled {
+		t.Error("drRepo.Create must not be called when permission is denied — no side effects")
+	}
+}
+
+// TC-DR-PE-17: GetFormData — mixed decisions: 1 allowed, 1 SourceNoPermission, 1 denied → 2 included.
+func TestDailyReport_GetFormData_MixedDecisions(t *testing.T) {
+	p1, p2, p3 := "p-1", "p-2", "p-3"
+	eval := &mockEval{
+		batchResults: map[string]permissions.PermissionDecision{
+			"p-1": {Allowed: true, Source: permissions.SourceRoleDefault, ProjectID: &p1},
+			"p-2": {Allowed: false, Source: permissions.SourceNoPermission, ProjectID: &p2},
+			"p-3": {Allowed: false, Source: permissions.SourceExplicitDeny, ProjectID: &p3},
+		},
+	}
+	repo := &mockDrRepo{
+		getActiveProjectsFn: func(_ context.Context, _ string) ([]dto.FormDataProject, error) {
+			return []dto.FormDataProject{
+				{ID: "p-1", Name: "Alpha"},
+				{ID: "p-2", Name: "Beta"},
+				{ID: "p-3", Name: "Denied"},
+			}, nil
+		},
+	}
+	fd, err := newDrSvcWithEval(repo, eval).GetFormData(context.Background(), "co-1", "emp-1", "poslovoda", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(fd.Projects) != 2 {
+		t.Errorf("want 2 projects (p-1 and p-2), got %d", len(fd.Projects))
+	}
+}
+
+// TC-DR-PE-18: Sentinel error ErrDailyReportNotPermitted is defined and unique.
+func TestDailyReport_ErrDailyReportNotPermitted_Defined(t *testing.T) {
+	if ErrDailyReportNotPermitted == nil {
+		t.Fatal("ErrDailyReportNotPermitted must not be nil")
+	}
+	if errors.Is(ErrDailyReportNotPermitted, ErrDailyReportForbidden) {
+		t.Error("ErrDailyReportNotPermitted and ErrDailyReportForbidden must be distinct errors")
+	}
+}
+
+// TC-DR-PE-19: Catalogue — DailyReportCreate is marked Enforced.
+func TestDailyReport_Catalogue_CreateEnforced(t *testing.T) {
+	def, ok := permissions.Lookup(permissions.DailyReportCreate)
+	if !ok {
+		t.Fatal("DailyReportCreate not found in catalogue")
+	}
+	if !def.Enforced {
+		t.Error("DailyReportCreate.Enforced must be true after Phase 4.2 integration")
+	}
+}
+
+// TC-DR-PE-20: Catalogue — DailyReportEditOwn is marked Enforced.
+func TestDailyReport_Catalogue_EditOwnEnforced(t *testing.T) {
+	def, ok := permissions.Lookup(permissions.DailyReportEditOwn)
+	if !ok {
+		t.Fatal("DailyReportEditOwn not found in catalogue")
+	}
+	if !def.Enforced {
+		t.Error("DailyReportEditOwn.Enforced must be true after Phase 4.2 integration")
+	}
+}
+
+// TC-DR-PE-21: Batch dropdown eligibility matches individual write authorization.
+// A project excluded from GetFormData (batch deny) is also blocked at Create time
+// (individual deny), confirming the two evaluation paths are consistent.
+func TestDailyReport_BatchDropdownMatchesIndividualWrite(t *testing.T) {
+	pid := "p-denied"
+	eval := &mockEval{
+		batchResults: map[string]permissions.PermissionDecision{
+			pid: {Allowed: false, Source: permissions.SourceExplicitDeny, ProjectID: &pid},
+		},
+		evaluateResult: permissions.PermissionDecision{
+			Allowed: false, Source: permissions.SourceExplicitDeny,
+		},
+	}
+	repo := &mockDrRepo{
+		getActiveProjectsFn: func(_ context.Context, _ string) ([]dto.FormDataProject, error) {
+			return []dto.FormDataProject{{ID: pid, Name: "Denied Project"}}, nil
+		},
+		getProjectStatusFn: func(_ context.Context, _, _ string) (string, error) { return "active", nil },
+	}
+
+	// Batch: project excluded from dropdown.
+	fd, err := newDrSvcWithEval(repo, eval).GetFormData(context.Background(), "co-1", "emp-1", "poslovoda", "")
+	if err != nil {
+		t.Fatalf("GetFormData unexpected error: %v", err)
+	}
+	if len(fd.Projects) != 0 {
+		t.Errorf("denied project must not appear in dropdown, got %d projects", len(fd.Projects))
+	}
+
+	// Individual: same project blocked at submit time.
+	req := dto.CreateDailyReportRequest{
+		ProjectID:  pid,
+		ReportDate: drTodayStr(),
+		Activities: []dto.ActivityInput{vtkActivity()},
+	}
+	_, err = newDrSvcWithEval(repo, eval).Create(context.Background(), "co-1", "user-1", "emp-1", "poslovoda", req)
+	if !errors.Is(err, ErrDailyReportNotPermitted) {
+		t.Errorf("denied project must be blocked at submit time: want ErrDailyReportNotPermitted, got %v", err)
 	}
 }
