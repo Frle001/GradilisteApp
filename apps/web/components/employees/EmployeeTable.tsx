@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { type Employee, fullName } from '@/lib/types/employees'
 import { RoleBadge, StatusBadge } from './EmployeeBadge'
 
@@ -11,6 +12,7 @@ interface EmployeeTableProps {
 }
 
 export default function EmployeeTable({ employees, canManage, onToggleActive }: EmployeeTableProps) {
+  const router = useRouter()
   if (employees.length === 0) {
     return (
       <div className="bg-gi-card border border-gi-border rounded-xl px-4 py-10 text-center">
@@ -88,13 +90,16 @@ export default function EmployeeTable({ employees, canManage, onToggleActive }: 
         </tbody>
       </table>
 
-      {/* Mobile cards */}
+      {/* Mobile cards — outer wrapper is a div to avoid nested <a> when canManage adds inner Links */}
       <div className="sm:hidden divide-y divide-gi-border/60">
         {employees.map((emp) => (
-          <Link
+          <div
             key={emp.id}
-            href={`/dashboard/employees/${emp.id}`}
-            className="block p-4 hover:bg-gi-card-elevated/40 transition-colors"
+            role="link"
+            tabIndex={0}
+            onClick={() => router.push(`/dashboard/employees/${emp.id}`)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') router.push(`/dashboard/employees/${emp.id}`) }}
+            className="block p-4 hover:bg-gi-card-elevated/40 transition-colors cursor-pointer"
           >
             <div className="flex items-start justify-between gap-2 mb-2">
               <span className="font-medium text-gi-text">{fullName(emp)}</span>
@@ -105,7 +110,7 @@ export default function EmployeeTable({ employees, canManage, onToggleActive }: 
               {emp.email && <span className="text-gi-text-subtle text-xs">{emp.email}</span>}
             </div>
             {canManage && (
-              <div className="flex items-center gap-2 pt-1" onClick={(e) => e.preventDefault()}>
+              <div className="flex items-center gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
                 <Link
                   href={`/dashboard/employees/${emp.id}/edit`}
                   onClick={(e) => e.stopPropagation()}
@@ -114,7 +119,7 @@ export default function EmployeeTable({ employees, canManage, onToggleActive }: 
                   Uredi
                 </Link>
                 <button
-                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggleActive(emp.id, emp.active) }}
+                  onClick={(e) => { e.stopPropagation(); onToggleActive(emp.id, emp.active) }}
                   className={`text-xs px-2.5 py-1 rounded border transition-colors ${
                     emp.active
                       ? 'border-red-900/50 text-red-400/80 hover:bg-red-950/30'
@@ -125,7 +130,7 @@ export default function EmployeeTable({ employees, canManage, onToggleActive }: 
                 </button>
               </div>
             )}
-          </Link>
+          </div>
         ))}
       </div>
     </div>

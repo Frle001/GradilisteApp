@@ -10,6 +10,8 @@ import { RoleBadge, StatusBadge } from '@/components/employees/EmployeeBadge'
 import EmployeeAssetsList from '@/components/employees/EmployeeAssetsList'
 import { type EmployeeDetail, type Asset, canManageEmployees, canResetPassword, fullName, ROLE_LABELS } from '@/lib/types/employees'
 import { canViewOtherInventory } from '@/lib/types/inventory'
+import { canManagePermissions, canBePermissionTarget } from '@/lib/types/permissions'
+import PermissionsSection from '@/components/employees/permissions/PermissionsSection'
 import apiClient from '@/lib/api-client'
 
 type ResetState = 'idle' | 'confirming' | 'loading' | 'done'
@@ -136,6 +138,7 @@ export default function EmployeeDetailPage() {
   const canHardDelete = user.role === 'direktor'
   const canReset = canResetPassword(user.role)
   const canViewInv = canViewOtherInventory(user.role)
+  const canSeePermissions = canManagePermissions(user.role) && canBePermissionTarget(emp.role)
   const name = fullName(emp)
   const initials = `${emp.first_name[0] ?? ''}${emp.last_name[0] ?? ''}`.toUpperCase()
   const hardDeleteConfirmPhrase = name
@@ -344,7 +347,12 @@ export default function EmployeeDetailPage() {
           </div>
         )}
 
-        {/* ── Section 4: Assets ── */}
+        {/* ── Section 4: Permissions ── */}
+        {canSeePermissions && (
+          <PermissionsSection employeeId={id} viewerRole={user.role} />
+        )}
+
+        {/* ── Section 5: Assets ── */}
         <EmployeeAssetsList
           employeeID={id}
           assets={assets}

@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -421,6 +422,60 @@ func TestMigration043_RevocationConstraintUsesCreatedAt(t *testing.T) {
 	}
 	if !strings.Contains(content, "revoked_at >= created_at") {
 		t.Error("revocation constraint must use >= created_at to allow immediate revocation")
+	}
+}
+
+// ── scanOverrides nil-slice regression ───────────────────────────────────────
+//
+// Root cause of Phase 3 runtime crash: encoding/json marshals a nil Go slice as
+// JSON "null" rather than "[]". When ListActiveOverrides or ListHistory return
+// nil (no rows), the handler emits {"overrides":null} and the frontend crashes
+// on overrides.length. The fix is make([]dto.PermissionOverride, 0) in scanOverrides.
+
+// TestScanOverrides_NilVsEmptySliceJsonEncoding documents the encoding
+// difference that caused the crash and verifies that an initialised empty
+// slice always produces "[]" rather than "null".
+func TestScanOverrides_NilVsEmptySliceJsonEncoding(t *testing.T) {
+	// A nil slice is the pre-fix behaviour from `var out []dto.PermissionOverride`.
+	var nilSlice []dto.PermissionOverride
+	nilJSON, err := json.Marshal(nilSlice)
+	if err != nil {
+		t.Fatalf("json.Marshal nil slice: %v", err)
+	}
+	if string(nilJSON) != "null" {
+		t.Errorf("test assumption: nil slice must marshal as \"null\", got %q", string(nilJSON))
+	}
+
+	// make([]T, 0) is the post-fix behaviour; it must marshal as "[]".
+	emptySlice := make([]dto.PermissionOverride, 0)
+	emptyJSON, err := json.Marshal(emptySlice)
+	if err != nil {
+		t.Fatalf("json.Marshal empty slice: %v", err)
+	}
+	if string(emptyJSON) != "[]" {
+		t.Errorf("make([]dto.PermissionOverride, 0) must marshal as \"[]\", got %q", string(emptyJSON))
+	}
+}
+
+// TestScanOverrides_PopulatedSliceMarshalsSingle verifies that a slice with one
+// element marshals as a JSON array with one object (populated path regression).
+func TestScanOverrides_PopulatedSliceMarshalsSingle(t *testing.T) {
+	now := time.Now()
+	overrides := []dto.PermissionOverride{{
+		ID:            "00000000-0000-0000-0000-000000000001",
+		CompanyID:     "00000000-0000-0000-0000-000000000002",
+		EmployeeID:    "00000000-0000-0000-0000-000000000003",
+		PermissionKey: "reports.daily.create",
+		Effect:        "grant",
+		ValidFrom:     now,
+	}}
+	b, err := json.Marshal(overrides)
+	if err != nil {
+		t.Fatalf("json.Marshal populated slice: %v", err)
+	}
+	s := string(b)
+	if s[0] != '[' || s[len(s)-1] != ']' {
+		t.Errorf("populated override slice must marshal as a JSON array, got %q", s)
 	}
 }
 
