@@ -1066,3 +1066,66 @@ Each row shows:
 ---
 
 *Plan produced by read-only code analysis (initial version). Phase 1.1 implemented on branch `feat/permissions-phase-1-security` (commits `eee141d`, `d193133`) — merged to main as `59c0d5b`. Phase 1.2 implemented on branch `feat/permissions-phase-1-multi-poslovoda` (commits `29af5e9`, `d82a059` + review corrections) — pending merge review. Migration 042 applies a single `DROP INDEX IF EXISTS` — safe to apply before or after deploy.*
+
+---
+
+## Phase 2.2B — Permission Management API
+
+**Branch:** `feat/permissions-phase-2-management-api`  
+**Base commit:** `ed9e7a0` (post-merge gofmt fix on main after Phase 2.2A merge)  
+**Status:** Complete — awaiting review before push/merge
+
+### What was built
+
+| File | Change |
+|------|--------|
+| `repositories/audit.go` | Added `LogWithTx` — synchronous audit insert within a caller-provided `pgx.Tx` |
+| `repositories/permission_overrides.go` | Added `CreateWithTx`, `RevokeWithTx`, `ReplaceExpiredWithTx`, `ListHistory`; added `ErrOverrideAlreadyRevoked` sentinel |
+| `dto/permissions.go` | Added `CreateOverrideHTTPRequest` for HTTP POST body (employee ID from URL) |
+| `services/permissions.go` | New `PermissionManagementService` with `GrantOverride`, `RevokeOverride`, `ListActiveOverrides`, `ListHistory`, `EffectivePermissions`, `GetCatalogue` |
+| `handlers/permissions.go` | New `PermissionHandler` with 6 endpoint methods and `respondPermError` mapper |
+| `routes/permissions.go` | New `RegisterPermissionRoutes` mounting catalogue + per-employee endpoints |
+| `main.go` | Wired `overrideRepo`, `permEval`, `permSvc`, `permHandler`, `RegisterPermissionRoutes` |
+| `services/permissions_test.go` | 29 unit tests covering all validation paths |
+| `handlers/permissions_test.go` | Error-code mapping tests for `respondPermError` |
+
+### API endpoints registered
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/api/permissions/catalogue` | any authenticated | Returns all catalogue definitions |
+| `GET` | `/api/employees/:id/permissions` | direktor, inzenjer | Active overrides for employee |
+| `GET` | `/api/employees/:id/permissions/effective` | direktor, inzenjer | Evaluated permissions preview (optional `?project_id=`) |
+| `POST` | `/api/employees/:id/permissions` | direktor, inzenjer | Grant or replace-expired override |
+| `DELETE` | `/api/employees/:id/permissions/:overrideId` | direktor, inzenjer | Revoke override |
+| `GET` | `/api/employees/:id/permissions/history` | direktor, inzenjer | Full override history (active + revoked) |
+
+### Business rules enforced
+
+- Target role restricted to `poslovoda` or `radnik` (others return 403 `protected_role`)
+- Self-modification blocked (actor cannot target their own employee record)
+- Catalogue ceiling constraint enforced at service layer
+- AllowGrant / AllowDeny catalogue flags enforced
+- Scope/projectID consistency enforced
+- Project must exist in company and have `status = 'active'`
+- Permission mutations commit atomically with audit log via `LogWithTx` (not fire-and-forget)
+- Already-revoked overrides return 409 with `error_code: already_revoked`
+- Duplicate active/scheduled override returns 409 with `error_code: conflict`
+
+### CI results (pre-commit)
+
+| Check | Result |
+|-------|--------|
+| `go build ./...` | PASS |
+| `go vet ./...` | PASS |
+| `go test ./...` | PASS (all packages) |
+| `gofmt -l` (new/modified files) | PASS (clean) |
+| `git diff --check` | PASS (Windows CRLF warnings only, not errors) |
+
+### Constraints respected
+
+- Existing operational authorization paths not modified
+- No physical permission deletion implemented
+- No asynchronous audit logging for permission changes
+- No new DB migrations required
+- Evaluator (`Phase 2.2A`) reused unchanged for `EffectivePermissions` preview

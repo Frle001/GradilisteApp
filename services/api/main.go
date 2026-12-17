@@ -14,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"github.com/gradiliste/api/handlers"
+	"github.com/gradiliste/api/permissions"
 	"github.com/gradiliste/api/repositories"
 	"github.com/gradiliste/api/routes"
 	"github.com/gradiliste/api/services"
@@ -143,6 +144,11 @@ func main() {
 	warehouseSvc := services.NewWarehouseService(db, warehouseRepo, invRepo)
 	warehouseHandler := handlers.NewWarehouseHandler(warehouseSvc)
 
+	overrideRepo := repositories.NewPermissionOverrideRepository(db)
+	permEval := permissions.NewEvaluator(overrideRepo, projRepo, nil, nil)
+	permSvc := services.NewPermissionManagementService(db, overrideRepo, empRepo, projRepo, auditRepo, permEval)
+	permHandler := handlers.NewPermissionHandler(permSvc)
+
 	// ── Router ────────────────────────────────────────────────────────────────
 	if Config.Env != "development" {
 		gin.SetMode(gin.ReleaseMode)
@@ -235,6 +241,7 @@ func main() {
 	routes.RegisterAnalyticsRoutes(api, analyticsHandler, coldOpsHandler, revenueHandler, AuthRequired(userRepo), RequireRoles)
 	routes.RegisterProjectDocumentRoutes(projectsGroup, docHandler, folderHandler, RequireRoles)
 	routes.RegisterWarehouseRoutes(api, warehouseHandler, AuthRequired(userRepo), RequireRoles)
+	routes.RegisterPermissionRoutes(api, permHandler, AuthRequired(userRepo), RequireRoles)
 
 	// Batch upload is registered on a separate group without the standard 10 MB body limit.
 	// It applies its own 512 MB limit and requires the same auth/role middleware.
