@@ -1377,7 +1377,7 @@ Existing `permissions/evaluator_integration_test.go` tests re-run against Docker
 
 **Branch:** `feat/permissions-phase-4-daily-reports`
 **Date:** 2026-12-17
-**Status:** Complete — awaiting review before push/merge
+**Status:** Complete — integration tests PASS, pushed to origin
 
 ### What was built
 
@@ -1461,6 +1461,23 @@ All 21 tests PASS:
 | PE-20 | Catalogue DailyReportEditOwn.Enforced == true |
 | PE-21 | Batch dropdown eligibility matches individual write authorization |
 
+### Integration test results (DB-DR-01 through DB-DR-07)
+
+Executed against PostgreSQL 16.14 in Docker. All 7 tests PASS.
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| DB-DR-01 | Explicit deny excludes project from form dropdown | PASS |
+| DB-DR-02 | Explicit deny blocks report creation (HTTP 403) | PASS |
+| DB-DR-03 | Revocation restores baseline create eligibility | PASS |
+| DB-DR-04 | edit_own deny blocks report update (HTTP 403) | PASS |
+| DB-DR-05 | Ownership check runs after explicit allow (cannot edit another's report) | PASS |
+| DB-DR-06 | Denied create leaves no rows in `daily_reports` table | PASS |
+| DB-DR-07 | Material purchase evaluator unaffected by DR permission changes | PASS |
+
+Integration test file: `services/api/services/daily_reports_permission_integration_test.go`
+Build tag: `//go:build integration`
+
 ### CI results
 
 | Check | Result |
@@ -1468,9 +1485,11 @@ All 21 tests PASS:
 | `go build ./...` | PASS |
 | `go vet ./...` | PASS |
 | `go test ./... -timeout 60s` (all packages) | PASS |
+| Integration tests (`-tags integration ./services/...`) | PASS (all 7) |
 | `npx tsc --noEmit` | PASS |
-
-`gofmt` and `next build` require the Linux environment (CI) and are not run from Windows to avoid a concurrent `next dev` conflict. Pre-commit CI will verify these.
+| `npx next build` | PASS (44 pages) |
+| `git diff --check` | PASS (no new trailing whitespace) |
+| `gofmt -l .` (Linux/Docker) | PASS (all Phase 4.2 files) |
 
 ### Verification checklist
 
@@ -1481,6 +1500,7 @@ All 21 tests PASS:
 5. **Existing ownership/approval checks preserved**: PE-14 (approved report → ErrDailyReportNotEditable) and PE-15 (wrong owner → ErrDailyReportForbidden) confirm prior behavior is unaffected. ✓
 6. **Fail-closed on repository error**: `SourceRepositoryError` causes `drCreatePermitted` to return `false`. Verified by PE-10. ✓
 7. **Catalogue enforcement flags**: `DailyReportCreate.Enforced = true`, `DailyReportEditOwn.Enforced = true`. TC-22 updated to reflect these are now enforced. Verified by PE-19, PE-20. ✓
+8. **Integration tests (real DB)**: All 7 DB-DR tests (explicit deny, 403, revocation, ownership, side-effect isolation, material purchase unaffected) PASS against PostgreSQL 16.14. ✓
 8. **Frontend 403 handling**: `new/page.tsx` shows revocation banner and clears form on 403; edit `[id]/page.tsx` redirects to view on 403. No crash path. ✓
 9. **No push or merge performed**: Changes committed to `feat/permissions-phase-4-daily-reports` only. ✓
 
