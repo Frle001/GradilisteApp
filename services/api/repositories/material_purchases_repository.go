@@ -94,6 +94,32 @@ func buildPurchaseWhere(companyID string, f dto.PurchaseFilter) *purchaseWhere {
 
 // ── Form data ─────────────────────────────────────────────────────────────────
 
+// GetAllActiveProjects returns every active project scoped to companyID.
+// Authorization filtering is performed by the caller via EvaluateBatch; this
+// method never restricts by assignment so that explicitly-granted unassigned
+// projects are included as candidates.
+func (r *MaterialPurchasesRepository) GetAllActiveProjects(ctx context.Context, companyID string) ([]dto.PurchaseFormProject, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, name FROM projects
+		WHERE company_id = $1::uuid AND status = 'active'
+		ORDER BY name
+	`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]dto.PurchaseFormProject, 0)
+	for rows.Next() {
+		var p dto.PurchaseFormProject
+		if err := rows.Scan(&p.ID, &p.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func (r *MaterialPurchasesRepository) GetFormProjects(ctx context.Context, companyID, role, employeeID string) ([]dto.PurchaseFormProject, error) {
 	var query string
 	var args []interface{}

@@ -11,6 +11,7 @@ export interface CatalogueEntry {
   Ceiling: string
   AllowGrant: boolean
   AllowDeny: boolean
+  Enforced: boolean
 }
 
 // PermissionOverride matches dto.PermissionOverride (json tags → snake_case).

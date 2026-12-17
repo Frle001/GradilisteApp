@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
-import { Plus } from 'lucide-react'
+import { Plus, AlertTriangle } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
 import LoadingScreen from '@/components/ui/LoadingScreen'
 import AppShell from '@/components/layout/AppShell'
@@ -50,31 +50,50 @@ export default function MaterialPurchasesNewPage() {
   const [submitting, setSubmitting] = useState(false)
   const [loadingMaterials, setLoadingMaterials] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [permissionRevoked, setPermissionRevoked] = useState(false)
   const [createModalName, setCreateModalName] = useState<string | null>(null)
+
+  const loadProjects = useCallback(async () => {
+    try {
+      const res = await apiClient.get('/material-purchases/form-data')
+      const projs: PurchaseFormProject[] = res.data.projects ?? []
+      setProjects(projs)
+      return projs
+    } catch {
+      return []
+    }
+  }, [])
 
   const loadMaterials = useCallback(async (pid: string) => {
     if (!pid) { setMaterials([]); return }
     setLoadingMaterials(true)
+    setPermissionRevoked(false)
     try {
       const res = await apiClient.get(`/material-purchases/form-data?project_id=${pid}`)
       setMaterials(res.data.materials ?? [])
-    } catch {
+    } catch (err: unknown) {
+      const e = err as { response?: { status?: number } }
+      if (e?.response?.status === 403) {
+        // Permission was revoked after the dropdown was loaded — refresh the list.
+        setPermissionRevoked(true)
+        setProjectID('')
+        setItems([])
+        await loadProjects()
+      }
       setMaterials([])
     } finally {
       setLoadingMaterials(false)
     }
-  }, [])
+  }, [loadProjects])
 
   useEffect(() => {
-    apiClient.get('/material-purchases/form-data').then(res => {
-      const projs: PurchaseFormProject[] = res.data.projects ?? []
-      setProjects(projs)
+    loadProjects().then(projs => {
       if (projs.length === 1) {
         setProjectID(projs[0].id)
         loadMaterials(projs[0].id)
       }
-    }).catch(() => {})
-  }, [loadMaterials])
+    })
+  }, [loadProjects, loadMaterials])
 
   function handleProjectChange(pid: string) {
     setProjectID(pid)
@@ -144,8 +163,15 @@ export default function MaterialPurchasesNewPage() {
       })
       router.push(`/dashboard/material-purchases/${res.data.id}`)
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { error?: string } } }
-      setError(e?.response?.data?.error ?? 'Greška pri spremanju upisa.')
+      const e = err as { response?: { status?: number; data?: { error?: string } } }
+      if (e?.response?.status === 403) {
+        setPermissionRevoked(true)
+        setProjectID('')
+        setItems([])
+        await loadProjects()
+      } else {
+        setError(e?.response?.data?.error ?? 'Greška pri spremanju upisa.')
+      }
     } finally {
       setSubmitting(false)
     }
@@ -195,7 +221,7 @@ export default function MaterialPurchasesNewPage() {
                   ))}
                 </select>
                 {projects.length === 0 && (
-                  <p className="text-xs text-gi-text-subtle mt-1">Nema aktivnih gradilišta koja su vam dodijeljena.</p>
+                  <p className="text-xs text-gi-text-subtle mt-1">Nemate ovlast za upis materijala ni na jednom aktivnom gradilištu.</p>
                 )}
               </div>
 
@@ -315,6 +341,15 @@ export default function MaterialPurchasesNewPage() {
               disabled={submitting}
             />
           </section>
+
+          {permissionRevoked && (
+            <div className="flex items-start gap-3 bg-amber-900/20 border border-amber-700/50 rounded-lg px-4 py-3">
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+              <p className="text-sm text-amber-300">
+                Ovlast za odabrano gradilište je povučena. Listu gradilišta je osvježena — odaberite novo gradilište.
+              </p>
+            </div>
+          )}
 
           {error && (
             <div className="bg-red-900/30 border border-red-800/60 rounded-lg px-4 py-3 text-sm text-red-300">
