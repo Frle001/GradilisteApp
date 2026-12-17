@@ -1,7 +1,7 @@
 # Permission Management — Implementation Plan
 
-**Date:** 2026-12-16  
-**Status:** Phase 2.1 complete — branch `feat/permissions-phase-2-foundation`
+**Date:** 2026-12-17  
+**Status:** Phase 2.2A complete — branch `feat/permissions-phase-2-evaluator`
 **Based on:** `PERMISSIONS_AUDIT.md` + Phase 1.1 architecture refinement
 
 ---
@@ -695,66 +695,67 @@ Retained the one-unrevoked-override-per-combination model. Added `PermissionOver
 | R07 | `ReplaceExpired` serialization via `FOR UPDATE` | PASS |
 | R08 | `audit_logs.employee_id` SET NULL after employee deletion | PASS |
 
-#### Step 2.2: Go `PermissionChecker` interface
+#### Step 2.2A: Centralized permission evaluator — **COMPLETE** (2026-12-17)
 
-```go
-// pkg/permissions/checker.go
+Branch: `feat/permissions-phase-2-evaluator`
 
-type Actor struct {
-    CompanyID  string
-    EmployeeID string
-    Role       string
-}
+Deliverables:
 
-type Resource struct {
-    CompanyID string
-    ProjectID string  // empty for global checks
-}
+| File | Description |
+|------|-------------|
+| `services/api/permissions/evaluator.go` | `PermissionEvaluator` interface + `evaluator` implementation: `Evaluate`, `EvaluateBatch`, `EffectivePermissions`. All types, 9-step resolution, pure helpers. |
+| `services/api/permissions/evaluator_test.go` | 29 unit tests (23 spec scenarios + 6 edge cases). Zero external dependencies — mock repositories only. |
+| `services/api/dto/permissions.go` | Added `ProjectAssignmentRef` for N+1-free batch assignment lookup. |
+| `services/api/repositories/projects.go` | Added `GetAssignmentsForEmployee` — batch query for assignment-restricted roles in `EvaluateBatch`. |
 
-type PermissionChecker interface {
-    Can(ctx context.Context, actor Actor, permission string, resource Resource) (bool, error)
-}
-```
+**New types (all in `permissions` package):**
 
-Implementation (`DefaultChecker`):
-- Loads override rows for `(company_id, employee_id)` from `employee_permission_overrides` with a single query (cached per request via context, not application-level cache)
-- Applies resolution algorithm from Section 5
-- Uses in-memory `defaultRolePolicy` map for role defaults
+| Type | Purpose |
+|------|---------|
+| `Clock` | `func() time.Time` — injectable for deterministic testing |
+| `EvaluatorActor` | Trusted identity from `appctx.AuthContext`; `Active bool` for inactive-employee testing |
+| `PermissionRequest` | Actor + Key + optional ProjectID |
+| `DecisionSource` | Typed string constant identifying which of the 9 resolution steps produced the decision |
+| `PermissionDecision` | Full decision with Allowed, Source, MatchedOverrideID, ValidUntil |
+| `EffectivePermissionEntry` | Definition + Decision pair for the management UI preview |
+| `BusinessRule` | `func(PermissionRequest) bool` — mandatory rules injected at construction, cannot be bypassed by overrides |
+| `PermissionEvaluator` | Interface: Evaluate, EvaluateBatch, EffectivePermissions |
 
-#### Step 2.3: Default role policy (Go constants)
+**9-step resolution order implemented in `Evaluate`:**
 
-```go
-var defaultRolePolicy = map[string]map[string]bool{
-    "direktor": {
-        "material_purchases:create":  true,
-        "material_purchases:view_all": true,
-        "daily_reports:create":        true,
-        "daily_reports:approve":       true,
-        // ...
-    },
-    "poslovoda": {
-        "material_purchases:create":   true,  // scoped by assignment, enforced separately
-        "material_purchases:view_own": true,
-        "daily_reports:create":        true,  // B1 target: enforce assignment after Phase 2
-        // ...
-    },
-    // etc.
-}
-```
+1. Active employee identity (`SourceInactiveEmployee`)
+2. Company isolation (`SourceCrossCompany`)
+3. Catalogue validation + scope check (`SourceUnknownKey` / `SourceInvalidScope`)
+4. Role ceiling (`SourceRoleCeiling`) — checked **before** override lookup; ceiling cannot be bypassed by explicit grant
+5. Mandatory business rules (`SourceBusinessRule`) — same pre-override placement
+6. Explicit denial wins over all grants, any scope (`SourceExplicitDeny`)
+7. Explicit grant (`SourceExplicitGrant`)
+8. Role default or project assignment (`SourceRoleDefault` / `SourceAssignment`)
+9. Default deny (`SourceNoPermission`)
 
-The map encodes the current `PERMISSIONS_AUDIT.md` matrix. It is the source of truth for defaults.
+**Assignment-restricted roles (project-scoped permissions):**
 
-#### Step 2.4: Migrate material purchases (proof-of-concept)
+| Employee role | Needs project assignment | `role_on_project` value |
+|---------------|--------------------------|-------------------------|
+| poslovoda | yes | "poslovoda" |
+| radnik | yes | "worker" |
+| direktor, inzenjer, administracija | no | — (company-wide access) |
 
-Replace inline role check in `material_purchases_service.go` with `checker.Can(ctx, actor, "material_purchases:create", resource)`.
+**N+1 avoidance in `EvaluateBatch`:** `GetActiveForEmployee` once + `GetAssignmentsForEmployee` once for assignment-restricted roles. Per-project assignment check is a map lookup (O(1)) after the batch load.
 
-This change is feature-parity — behavior is unchanged until an override row exists. This validates the engine end-to-end without changing access for any user.
+**Test results (all 29 PASS):** T01–T23 as specified + 6 edge cases. Full module CI: `go build`, `go vet`, `go test ./...` — all clean.
 
-#### Step 2.5: Tests
+**No behavior changes.** No handler reads from the evaluator yet. Wiring into handlers is Phase 2.2B.
 
-Table-driven tests: for each row in the permission catalogue × 5 roles, assert `Can()` matches the matrix. Additionally: test that a project-scoped ALLOW overrides a role default of false; that a DENY beats an ALLOW; that an expired override is not applied.
+#### Step 2.2B: Handler wiring (planned)
 
-**Rollback:** Remove the `employee_permission_overrides` table migration and revert material purchases service to inline check.
+Replace inline `RequireRoles` guards in the first module (material purchases) with `PermissionEvaluator.Evaluate`. Feature-parity on first wiring — behavior unchanged until an override row exists.
+
+#### Step 2.3: Management API (planned)
+
+Endpoints to create, list, and revoke permission overrides. See API Contract section above.
+
+**Rollback Phase 2.2A:** Delete `permissions/evaluator.go` and `permissions/evaluator_test.go`. Revert `dto/permissions.go` and `repositories/projects.go` additions. No DB changes.
 
 ---
 

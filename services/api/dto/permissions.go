@@ -49,3 +49,11 @@ type CreatePermissionOverrideRequest struct {
 type RevokePermissionOverrideRequest struct {
 	RevokedByUserID string `json:"revoked_by"` // set from JWT, not body
 }
+
+// ProjectAssignmentRef is a minimal assignment record used by the permission
+// evaluator. It carries only what the evaluator needs to avoid importing
+// the full repositories package.
+type ProjectAssignmentRef struct {
+	ProjectID     string
+	RoleOnProject string // "poslovoda", "worker", "engineer" — values from project_assignments
+}
