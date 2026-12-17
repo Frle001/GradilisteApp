@@ -1119,8 +1119,10 @@ Each row shows:
 | `go build ./...` | PASS |
 | `go vet ./...` | PASS |
 | `go test ./...` | PASS (all packages) |
-| `gofmt -l` (new/modified files) | PASS (clean) |
-| `git diff --check` | PASS (Windows CRLF warnings only, not errors) |
+| `gofmt -l` (new/modified files, Linux Docker) | PASS (clean) |
+| `git diff --check` | PASS |
+| `npx tsc --noEmit` | PASS |
+| `npx next build` | PASS |
 
 ### Constraints respected
 
@@ -1128,4 +1130,57 @@ Each row shows:
 - No physical permission deletion implemented
 - No asynchronous audit logging for permission changes
 - No new DB migrations required
+
+---
+
+## Phase 2.2B — DB integration tests (follow-up)
+
+**Date:** 2026-12-17  
+**Commits:** `a7c4d57` (Phase 2.2B implementation), `ad1645a` (service-level duration guard), follow-up commit (integration tests)  
+**Branch:** `feat/permissions-phase-2-management-api`
+
+### File created
+
+`services/api/services/permissions_integration_test.go` — 10 scenarios (DB-M01 through DB-M10).  
+Build tag: `//go:build integration`. Package: `services` (access to unexported interfaces required).
+
+### Test results (Docker, DB_HOST=postgres)
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| DB-M01 | Successful grant commits override + audit atomically | PASS |
+| DB-M02 | Forced audit failure rolls back permission grant | PASS |
+| DB-M03 | Forced audit failure during revocation preserves active override | PASS |
+| DB-M04 | Expired replacement preserves history, creates exactly 1 new active | PASS |
+| DB-M05 | Forced audit failure during replacement rolls back entire replacement | PASS |
+| DB-M06 | Concurrent duplicate grant blocked by DB unique partial index | PASS |
+| DB-M07 | Concurrent revocation — 1 success, exactly 1 audit record | PASS |
+| DB-M08 | Cross-company revocation blocked; no DB side effects | PASS |
+| DB-M09 | 365-day cap enforced at service level before any DB mutation | PASS |
+| DB-M10 | Evaluator correctly reflects grant and subsequent revoke | PASS |
+
+### How to run locally
+
+```sh
+# From host (host-mapped Docker port — requires pg_hba.conf compatible auth)
+DB_HOST=localhost go test -tags integration -v ./services/... -run TestMgmtIntegration
+
+# Inside Docker on the same network (recommended — avoids SCRAM-SHA-256 SASL issue on Windows)
+docker run --rm --network projektgradiliste_default \
+  -v "$(pwd)/services/api:/app" -w /app \
+  -e DB_HOST=postgres \
+  golang:1.25 go test -tags integration -v ./services/... -run TestMgmtIntegration
+
+# Full DSN
+DATABASE_URL=postgres://user:pass@host:5432/db go test -tags integration -v ./services/... -run TestMgmtIntegration
+```
+
+No credentials appear in source; defaults match `docker-compose.yml`. In CI, inject `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` as environment variables.
+
+### Design notes
+
+- `failingAuditRepo` injects audit errors to verify atomicity; it implements the unexported `permAuditRepo` interface from within `package services`.
+- Real repository implementations (`repositories.NewPermissionOverrideRepository`, `NewEmployeeRepository`, `NewProjectRepository`, `NewAuditRepository`) are used throughout — no mock transactions.
+- Each test has isolated fixture data (separate company UUIDs) deleted by `t.Cleanup` via `DELETE FROM companies WHERE id = ...` cascade.
+- Concurrent tests (M06, M07) use goroutines; each goroutine acquires a separate pool connection. The DB unique partial index and `SELECT FOR UPDATE` enforce serialization.
 - Evaluator (`Phase 2.2A`) reused unchanged for `EffectivePermissions` preview
