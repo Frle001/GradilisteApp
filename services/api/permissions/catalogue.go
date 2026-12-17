@@ -106,6 +106,11 @@ type Definition struct {
 	AllowGrant bool
 	// AllowDeny: whether a "deny" override can be created for this key.
 	AllowDeny bool
+	// Enforced indicates that the permission is actively checked in the
+	// corresponding operational module. False means the catalogue entry exists
+	// and overrides can be recorded, but the module has not yet been wired to
+	// the evaluator — overrides have no operational effect yet.
+	Enforced bool
 }
 
 // All returns the full permission catalogue.
@@ -152,6 +157,7 @@ var catalogue = []Definition{
 		Ceiling:       "",
 		AllowGrant:    true,
 		AllowDeny:     true,
+		Enforced:      true,
 	},
 	{
 		Key:           DailyReportCreate,

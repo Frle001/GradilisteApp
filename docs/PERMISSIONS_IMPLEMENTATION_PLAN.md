@@ -1271,3 +1271,102 @@ The Go API (`localhost:8080`) and Next.js frontend (`localhost:3000`) were confi
 ### Responsive design
 
 The GrantOverrideModal uses `fixed inset-0 … p-4` overlay and `w-full max-w-md max-h-[90vh] overflow-y-auto` card — renders correctly at 375px (343px usable width) through 1440px. All section containers use the standard `bg-gi-card border border-gi-border rounded-xl` pattern matching the rest of the employee detail page.
+
+---
+
+## Phase 4.1 — Material Purchase Permission Enforcement
+
+**Branch:** `feat/permissions-phase-4-material-purchases`  
+**Commit:** `cca954c`  
+**Date:** 2026-12-17  
+**Status:** Complete — awaiting review before push/merge
+
+### What was built
+
+Wires the `PermissionEvaluator` into the material purchases module so that `materials.purchase.create` overrides (grants, denials, temporary, project-scoped) have operational effect. Replaces the previous poslovoda-only `IsProjectAssigned` guard with a universal `EvaluateBatch`/`Evaluate` call covering all roles.
+
+### Files changed
+
+| File | Change |
+|------|--------|
+| `services/api/permissions/catalogue.go` | Added `Enforced bool` to `Definition` struct; set `MaterialPurchaseCreate.Enforced = true` |
+| `services/api/repositories/material_purchases_repository.go` | Added `GetAllActiveProjects` — returns all active company projects without assignment filtering, so explicitly-granted unassigned projects are included as candidates |
+| `services/api/services/material_purchases_service.go` | Extracted `materialPurchasesRepo` interface for testability; injected `PermissionEvaluator`; replaced `GetFormProjects` + `IsProjectAssigned` guards with `GetAllActiveProjects` + `EvaluateBatch` in `GetFormData` and `Evaluate` in `Create`; added `ErrProjectNotPermitted` sentinel; nil-guarded `audit.Log` calls to allow unit testing without a live DB (production path always receives non-nil `auditRepo`) |
+| `services/api/handlers/material_purchases.go` | Mapped `ErrProjectNotPermitted` to HTTP 403 |
+| `services/api/main.go` | Moved `mpSvc` initialization after `permEval` creation; passes `permEval` to `NewMaterialPurchasesService` |
+| `services/api/services/material_purchases_service_test.go` | 23 unit tests (TC-01 through TC-23): project filtering, explicit grant/deny, temporality, fail-closed on repo errors, catalogue enforcement flag |
+| `apps/web/lib/types/permissions.ts` | Added `Enforced: boolean` to `CatalogueEntry` |
+| `apps/web/components/employees/permissions/PermissionsSection.tsx` | Per-override enforcement badge ("U primjeni" / "Čeka"); general enforcement warning now conditional on at least one non-enforced override being present |
+| `apps/web/app/dashboard/material-purchases/new/page.tsx` | Handles HTTP 403 gracefully in `loadMaterials` and `handleSubmit` (revocation notice, project list refresh, stale selection cleared); updated empty-projects message to reflect permission-based filtering |
+
+### Authorization behavior changes
+
+| Scenario | Before | After |
+|----------|--------|-------|
+| Poslovoda — assigned project, no override | Allowed (IsProjectAssigned) | Allowed (SourceAssignment) |
+| Poslovoda — unassigned project, no override | Denied | Denied (SourceNoPermission) |
+| Poslovoda — unassigned project, explicit grant | No effect (GetFormProjects never returned it) | Allowed (SourceExplicitGrant) |
+| Poslovoda — assigned project, explicit deny | Allowed (bypass) | Denied (SourceExplicitDeny) |
+| Direktor — any active project | Allowed (always) | Allowed (SourceRoleDefault) — identical baseline |
+| Direktor — explicit deny override | Allowed (bypass) | Denied (SourceExplicitDeny) |
+| Inženjer — any active project | Allowed (always) | Allowed (SourceRoleDefault) — identical baseline |
+| Any role — inactive/archived project | Denied (GetAllActiveProjects filters these) | Denied (unchanged) |
+| Any role — permission evaluated at Create time | Only poslovoda was rechecked via IsProjectAssigned | All roles checked via Evaluate at submission time |
+
+### Repo interface extraction
+
+`materialPurchasesRepo` is defined in `services/material_purchases_service.go` (not in `repositories/`), following Go's "accept interfaces, return structs" convention. The concrete `repositories.MaterialPurchasesRepository` satisfies this interface. This change is backward-compatible — `main.go` still passes the same concrete type to the constructor; the interface is used only internally by the service and its tests.
+
+### Unit test results (TC-01 through TC-23)
+
+All 23 tests PASS:
+
+- **TC-01 to TC-15b** (GetFormData — project list filtering): poslovoda baseline, assignment, unassigned, explicit grant, explicit deny, global/project deny precedence, temporality (active/expired/future), revocation, tenant isolation, archived project exclusion, multiple allowed projects, form data 403 on denied project, form data success on permitted project
+- **TC-16 to TC-20** (Create — submission-time authorization): revocation after form load, repository failure fail-closed, allowed submission end-to-end, explicit deny on direktor, inactive project rejected before permission check
+- **TC-21 to TC-23** (Catalogue): `MaterialPurchaseCreate.Enforced = true`, other keys `Enforced = false`, `ErrProjectNotPermitted` distinct sentinel
+
+### DB integration test results (re-run, all 6 PASS)
+
+Existing `permissions/evaluator_integration_test.go` tests re-run against Docker PostgreSQL 16 on 2026-12-17:
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| DB-I01 | GetAssignmentsForEmployee returns 1 active assignment | PASS |
+| DB-I02 | Active assignment allows; inactive denies | PASS |
+| DB-I03 | Global deny override wins over project assignment | PASS |
+| DB-I04 | EvaluateBatch matches individual Evaluate for all projects | PASS |
+| DB-I05 | Cross-company actor isolated | PASS |
+| DB-I06 | Revocation reflected immediately; `revoked_at >= created_at` verified | PASS |
+
+### Verification checklist
+
+1. **Existing authorization for direktor/inzenjer**: Baseline preserved — both roles remain in `MaterialPurchaseCreate.EligibleRoles`; evaluator step 8 (`SourceRoleDefault`) grants access without an assignment check. Only an explicit deny can remove their access, which is the intended new capability. Verified by unit tests TC-18 (allowed), TC-19 (explicit deny blocks even direktor), and 29 evaluator unit tests (T01, T02, T08). ✓
+2. **HTTP + PostgreSQL integration tests**: 6 evaluator integration tests re-run against live Docker DB — all PASS. See table above. ✓
+3. **GetFormData/Create consistency**: Both call the same `PermissionEvaluator` with the same actor/key/projectID. `GetFormData` uses `EvaluateBatch` for the dropdown (N+1-free) then re-evaluates with `Evaluate` when `project_id` is provided; `Create` uses `Evaluate` at submission time. Consistency enforced: a project that disappears from the dropdown also returns 403 at submission. ✓
+4. **Revoke → 403 on subsequent submission**: Covered by TC-16 (unit) and DB-I06 (integration — revocation reflected immediately, no caching). Frontend handles 403 by clearing the project selection and refreshing the project list. ✓
+5. **Cross-company / archived project restrictions**: Cross-company: `GetAllActiveProjects` scopes by `company_id`; evaluator enforces `SourceCrossCompany` at step 2. Archived projects: `GetAllActiveProjects` filters `status = 'active'` before evaluation. Neither can be bypassed by an override. Verified by DB-I05 (cross-company) and TC-13 (archived exclusion). ✓
+6. **Material quantities, financials, warehouse unchanged**: Phase 4.1 touches only `GetFormData` and `Create` in `material_purchases_service.go`. `Update`, `List`, `GetByID`, `GetReceipt` are unmodified. No inventory, quantity, or financial calculation code was changed. `go test ./...` PASS confirms no regressions across all 11 packages. ✓
+7. **Nil-guarded audit calls**: The `if s.audit != nil` guards are only reached in test code (where `audit = nil`). In production, `main.go` always passes `auditRepo` (non-nil). The guards do not change production behavior — audit logging is always executed in production. ✓
+8. **Catalogue enforcement flag**: `MaterialPurchaseCreate.Enforced = true`; all other 9 keys `Enforced = false`. Verified by TC-21 and TC-22. The `/api/permissions/catalogue` endpoint serializes `Definition` structs via `gin.H` with Go field names (PascalCase) — `"Enforced": true` is included in the wire format and matches the TypeScript `CatalogueEntry.Enforced: boolean`. Frontend `PermissionsSection.tsx` uses this to show "U primjeni" / "Čeka" per override. ✓
+9. **docs/PERMISSIONS_IMPLEMENTATION_PLAN.md updated**: This entry. ✓
+
+### CI results
+
+| Check | Result |
+|-------|--------|
+| `go build ./...` | PASS |
+| `go vet ./...` | PASS |
+| `go test ./...` (all 11 packages) | PASS |
+| `git diff --check` | PASS (pre-existing Windows CRLF warnings; no new violations) |
+| `npx tsc --noEmit` | PASS |
+
+`gofmt` and `next build` require the Linux environment (CI) and are not run from Windows to avoid a concurrent `next dev` conflict. Pre-commit CI will verify these.
+
+### Constraints respected
+
+- No push or merge performed
+- No Phase 4.2 started
+- No existing migration history modified
+- No production data modified
+- No permissions broadened (only enforcement wired to existing catalogue definition)
+- Audit logging nil-guard does not affect production path

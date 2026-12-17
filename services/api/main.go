@@ -87,10 +87,6 @@ func main() {
 	reportsSvc := services.NewReportsService(reportsRepo)
 	reportsHandler := handlers.NewReportsHandler(reportsSvc)
 
-	mpRepo := repositories.NewMaterialPurchasesRepository(db)
-	mpSvc := services.NewMaterialPurchasesService(mpRepo, auditRepo, storageSvc)
-	mpHandler := handlers.NewMaterialPurchasesHandler(mpSvc)
-
 	invRepo := repositories.NewInventoryRepository(db)
 	invSvc := services.NewInventoryService(db, invRepo)
 	invHandler := handlers.NewInventoryHandler(invSvc)
@@ -148,6 +144,10 @@ func main() {
 	permEval := permissions.NewEvaluator(overrideRepo, projRepo, nil, nil)
 	permSvc := services.NewPermissionManagementService(db, overrideRepo, empRepo, projRepo, auditRepo, permEval)
 	permHandler := handlers.NewPermissionHandler(permSvc)
+
+	mpRepo := repositories.NewMaterialPurchasesRepository(db)
+	mpSvc := services.NewMaterialPurchasesService(mpRepo, auditRepo, storageSvc, permEval)
+	mpHandler := handlers.NewMaterialPurchasesHandler(mpSvc)
 
 	// ── Router ────────────────────────────────────────────────────────────────
 	if Config.Env != "development" {

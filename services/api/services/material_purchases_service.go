@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gradiliste/api/dto"
+	"github.com/gradiliste/api/permissions"
 	"github.com/gradiliste/api/repositories"
 )
 
@@ -20,6 +21,7 @@ var (
 	ErrReceiptNotFound      = errors.New("receipt not found")
 	ErrProjectNotActive     = errors.New("project not found or not active")
 	ErrProjectNotAssigned   = errors.New("project is not assigned to you")
+	ErrProjectNotPermitted  = errors.New("not permitted to submit purchases for this project")
 	ErrNoItems              = errors.New("purchase must contain at least one item")
 	ErrInvalidItem          = errors.New("invalid item: quantity must be positive and unit required")
 	ErrMaterialNotInProject = errors.New("one or more materials do not belong to the selected project")
@@ -30,39 +32,79 @@ const (
 	maxPerPage     = 100
 )
 
+// materialPurchasesRepo is the repository interface used by MaterialPurchasesService.
+// Defining it here (rather than in repositories/) follows Go's "accept interfaces,
+// return structs" convention and keeps the service testable without a live database.
+type materialPurchasesRepo interface {
+	GetAllActiveProjects(ctx context.Context, companyID string) ([]dto.PurchaseFormProject, error)
+	GetFormProjects(ctx context.Context, companyID, role, employeeID string) ([]dto.PurchaseFormProject, error)
+	GetFormMaterials(ctx context.Context, companyID, projectID string) ([]dto.PurchaseFormMaterial, error)
+	GetActiveProject(ctx context.Context, companyID, projectID string) (string, error)
+	IsProjectAssigned(ctx context.Context, companyID, projectID, employeeID string) (bool, error)
+	ValidateMaterials(ctx context.Context, companyID, projectID string, materialIDs []string) (map[string]string, error)
+	Create(ctx context.Context, p repositories.CreatePurchaseParams) (string, error)
+	Count(ctx context.Context, companyID string, f dto.PurchaseFilter) (int, error)
+	List(ctx context.Context, companyID string, f dto.PurchaseFilter, limit, offset int) ([]dto.PurchaseListItem, error)
+	GetByID(ctx context.Context, companyID, id string) (*dto.PurchaseDetail, error)
+	GetFileKey(ctx context.Context, companyID, id string) (fileKey, origFilename string, err error)
+	Update(ctx context.Context, p repositories.UpdatePurchaseParams) error
+}
+
 type MaterialPurchasesService struct {
-	repo    *repositories.MaterialPurchasesRepository
-	audit   *repositories.AuditRepository
-	storage StorageService
+	repo     materialPurchasesRepo
+	audit    *repositories.AuditRepository
+	storage  StorageService
+	permEval permissions.PermissionEvaluator
 }
 
 func NewMaterialPurchasesService(
-	repo *repositories.MaterialPurchasesRepository,
+	repo materialPurchasesRepo,
 	audit *repositories.AuditRepository,
 	storage StorageService,
+	permEval permissions.PermissionEvaluator,
 ) *MaterialPurchasesService {
-	return &MaterialPurchasesService{repo: repo, audit: audit, storage: storage}
+	return &MaterialPurchasesService{repo: repo, audit: audit, storage: storage, permEval: permEval}
 }
 
 // ── Form data ─────────────────────────────────────────────────────────────────
 
 func (s *MaterialPurchasesService) GetFormData(ctx context.Context, companyID, role, employeeID, projectID string) (*dto.PurchaseFormDataResponse, error) {
-	projects, err := s.repo.GetFormProjects(ctx, companyID, role, employeeID)
+	// Fetch ALL active company projects. Filtering by assignment before evaluation
+	// would exclude projects reachable only via an explicit grant override.
+	allProjects, err := s.repo.GetAllActiveProjects(ctx, companyID)
 	if err != nil {
-		return nil, fmt.Errorf("get form projects: %w", err)
+		return nil, fmt.Errorf("get all active projects: %w", err)
 	}
 
+	// Evaluate the employee's effective permission across all candidate projects in
+	// a single batch (one override query + one assignment query for poslovoda).
+	projectIDs := make([]string, len(allProjects))
+	for i, p := range allProjects {
+		projectIDs[i] = p.ID
+	}
+	actor := permissions.ActorFromAuth(employeeID, companyID, role)
+	decisions := s.permEval.EvaluateBatch(ctx, actor, permissions.MaterialPurchaseCreate, projectIDs)
+
+	projects := make([]dto.PurchaseFormProject, 0)
+	for _, p := range allProjects {
+		if dec, ok := decisions[p.ID]; ok && dec.Allowed {
+			projects = append(projects, p)
+		}
+	}
+
+	// If a project was selected, re-evaluate for that specific project to block
+	// direct URL/API access to form data for projects the caller cannot create
+	// purchases on (e.g. a permission revoked after the dropdown was loaded).
 	var materials []dto.PurchaseFormMaterial
 	if projectID != "" {
-		// If poslovoda, verify project is actually theirs before returning materials
-		if role == "poslovoda" {
-			assigned, err := s.repo.IsProjectAssigned(ctx, companyID, projectID, employeeID)
-			if err != nil {
-				return nil, err
-			}
-			if !assigned {
-				return nil, ErrForbidden
-			}
+		pidRef := projectID
+		dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+			Actor:     actor,
+			Key:       permissions.MaterialPurchaseCreate,
+			ProjectID: &pidRef,
+		})
+		if !dec.Allowed {
+			return nil, ErrForbidden
 		}
 		materials, err = s.repo.GetFormMaterials(ctx, companyID, projectID)
 		if err != nil {
@@ -239,13 +281,19 @@ func (s *MaterialPurchasesService) Create(
 		return "", ErrProjectNotActive
 	}
 
-	if role == "poslovoda" {
-		assigned, err := s.repo.IsProjectAssigned(ctx, companyID, projectID, employeeID)
-		if err != nil {
-			return "", err
-		}
-		if !assigned {
-			return "", ErrProjectNotAssigned
+	// Evaluate permission at submission time — do not rely on the project appearing
+	// in the dropdown as proof of authorization. This catches revocations and
+	// expirations that occurred after the form was loaded (retries, offline queues).
+	{
+		pidRef := projectID
+		actor := permissions.ActorFromAuth(employeeID, companyID, role)
+		dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+			Actor:     actor,
+			Key:       permissions.MaterialPurchaseCreate,
+			ProjectID: &pidRef,
+		})
+		if !dec.Allowed {
+			return "", ErrProjectNotPermitted
 		}
 	}
 
@@ -300,24 +348,26 @@ func (s *MaterialPurchasesService) Create(
 	}
 
 	// ── Audit log ─────────────────────────────────────────────────────────────
-	newData := map[string]interface{}{
-		"session_id":   sessionID,
-		"project_id":   projectID,
-		"project_name": projectName,
-		"buyer_id":     employeeID,
-		"items_count":  len(items),
-		"purchased_at": purchasedAt,
-		"has_receipt":  fileKey != nil,
+	if s.audit != nil {
+		newData := map[string]interface{}{
+			"session_id":   sessionID,
+			"project_id":   projectID,
+			"project_name": projectName,
+			"buyer_id":     employeeID,
+			"items_count":  len(items),
+			"purchased_at": purchasedAt,
+			"has_receipt":  fileKey != nil,
+		}
+		s.audit.Log(ctx, repositories.AuditParams{
+			CompanyID:  companyID,
+			UserID:     &userID,
+			EmployeeID: &employeeID,
+			Action:     "material_purchase.create",
+			EntityType: "material_purchase_sessions",
+			EntityID:   &sessionID,
+			NewData:    newData,
+		})
 	}
-	s.audit.Log(ctx, repositories.AuditParams{
-		CompanyID:  companyID,
-		UserID:     &userID,
-		EmployeeID: &employeeID,
-		Action:     "material_purchase.create",
-		EntityType: "material_purchase_sessions",
-		EntityID:   &sessionID,
-		NewData:    newData,
-	})
 
 	return sessionID, nil
 }
@@ -426,21 +476,23 @@ func (s *MaterialPurchasesService) Update(
 		return nil, ErrPurchaseNotFound
 	}
 
-	newData := map[string]interface{}{
-		"items_count":  len(updated.Items),
-		"purchased_at": updated.PurchasedAt,
-		"notes":        updated.Notes,
+	if s.audit != nil {
+		newData := map[string]interface{}{
+			"items_count":  len(updated.Items),
+			"purchased_at": updated.PurchasedAt,
+			"notes":        updated.Notes,
+		}
+		s.audit.Log(ctx, repositories.AuditParams{
+			CompanyID:  companyID,
+			UserID:     &userID,
+			EmployeeID: &employeeID,
+			Action:     "material_purchase.update",
+			EntityType: "material_purchase_sessions",
+			EntityID:   &sessionID,
+			OldData:    oldData,
+			NewData:    newData,
+		})
 	}
-	s.audit.Log(ctx, repositories.AuditParams{
-		CompanyID:  companyID,
-		UserID:     &userID,
-		EmployeeID: &employeeID,
-		Action:     "material_purchase.update",
-		EntityType: "material_purchase_sessions",
-		EntityID:   &sessionID,
-		OldData:    oldData,
-		NewData:    newData,
-	})
 
 	return updated, nil
 }

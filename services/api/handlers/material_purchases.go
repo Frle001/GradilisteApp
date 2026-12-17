@@ -180,7 +180,8 @@ func (h *MaterialPurchasesHandler) Create(c *gin.Context) {
 	)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, services.ErrForbidden) || errors.Is(err, services.ErrProjectNotAssigned) {
+		if errors.Is(err, services.ErrForbidden) || errors.Is(err, services.ErrProjectNotAssigned) ||
+			errors.Is(err, services.ErrProjectNotPermitted) {
 			status = http.StatusForbidden
 		} else if errors.Is(err, services.ErrProjectNotActive) || errors.Is(err, services.ErrMaterialNotInProject) ||
 			errors.Is(err, services.ErrNoItems) || errors.Is(err, services.ErrInvalidItem) {

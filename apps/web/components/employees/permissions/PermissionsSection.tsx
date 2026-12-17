@@ -54,6 +54,12 @@ export default function PermissionsSection({ employeeId, viewerRole }: Props) {
     return catalogue.find(c => c.Key === key)?.Label ?? key
   }
 
+  function isEnforced(key: string): boolean {
+    return catalogue.find(c => c.Key === key)?.Enforced ?? false
+  }
+
+  const hasUnenforced = overrides.some(o => !isEnforced(o.permission_key))
+
   async function handleRevoke(override: PermissionOverride) {
     await revokeOverride(employeeId, override.id)
     setRevokeTarget(null)
@@ -83,13 +89,15 @@ export default function PermissionsSection({ employeeId, viewerRole }: Props) {
         )}
       </div>
 
-      {/* Enforcement notice */}
-      <div className="flex items-start gap-2.5 bg-amber-900/20 border border-amber-700/50 rounded-lg px-3.5 py-2.5">
-        <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-        <p className="text-xs text-amber-300">
-          Ovlasti su postavljene ali još nisu u primjeni u operativnim modulima.
-        </p>
-      </div>
+      {/* Enforcement notice — only shown when at least one override is for a non-enforced module */}
+      {(!loading && hasUnenforced) && (
+        <div className="flex items-start gap-2.5 bg-amber-900/20 border border-amber-700/50 rounded-lg px-3.5 py-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+          <p className="text-xs text-amber-300">
+            Neke ovlasti još nisu u primjeni u operativnim modulima — označene su oznakom &quot;Čeka&quot;.
+          </p>
+        </div>
+      )}
 
       {/* Loading skeleton */}
       {loading && (
@@ -127,6 +135,15 @@ export default function PermissionsSection({ employeeId, viewerRole }: Props) {
                       >
                         {o.effect === 'allow' ? 'Odobrava' : 'Zabranjuje'}
                       </span>
+                      {isEnforced(o.permission_key) ? (
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-900/30 text-sky-400 border border-sky-800/50">
+                          U primjeni
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-900/20 text-amber-400/80 border border-amber-800/40">
+                          Čeka
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 flex-wrap">
                       <span className="text-xs text-gi-text-subtle">
