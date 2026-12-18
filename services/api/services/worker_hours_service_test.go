@@ -14,18 +14,19 @@ import (
 // ── Mock repository ───────────────────────────────────────────────────────────
 
 type mockWorkerHoursRepo struct {
-	listAllProjectsFn   func(ctx context.Context, companyID string) ([]dto.WorkerProject, error)
-	getProjectStatusFn  func(ctx context.Context, companyID, projectID string) (string, error)
-	otherHoursFn        func(ctx context.Context, companyID, workerEmpID, projectID, workDate string) (float64, error)
-	upsertFn            func(ctx context.Context, companyID, workerEmpID, projectID, workDate string, hours float64, notes, workDescription *string, submittedBy string, clientSubmissionID *string) (*dto.WorkerHoursEntry, error)
-	listForDateFn       func(ctx context.Context, companyID, workerEmpID, workDate string) ([]dto.WorkerHoursEntry, error)
-	listBeforeDateFn    func(ctx context.Context, companyID, workerEmpID, beforeDate string) ([]dto.WorkerHoursEntry, error)
-	checkEmpInCompanyFn func(ctx context.Context, companyID, employeeID string) (bool, error)
-	listForManagerFn    func(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error)
-	getByIDFn           func(ctx context.Context, companyID, entryID string) (*dto.WorkerHoursDetail, error)
-	correctHoursFn      func(ctx context.Context, companyID, entryID string, newHours float64, reason, changedBy string) error
-	addCommentFn        func(ctx context.Context, companyID, entryID, authorUserID, text string) (*dto.WorkerHoursComment, error)
-	deleteEntryFn       func(ctx context.Context, companyID, entryID string) (*repositories.WorkerHoursForDelete, error)
+	listAllProjectsFn      func(ctx context.Context, companyID string) ([]dto.WorkerProject, error)
+	getProjectStatusFn     func(ctx context.Context, companyID, projectID string) (string, error)
+	otherHoursFn           func(ctx context.Context, companyID, workerEmpID, projectID, workDate string) (float64, error)
+	upsertFn               func(ctx context.Context, companyID, workerEmpID, projectID, workDate string, hours float64, notes, workDescription *string, submittedBy string, clientSubmissionID *string) (*dto.WorkerHoursEntry, error)
+	listForDateFn          func(ctx context.Context, companyID, workerEmpID, workDate string) ([]dto.WorkerHoursEntry, error)
+	listBeforeDateFn       func(ctx context.Context, companyID, workerEmpID, beforeDate string) ([]dto.WorkerHoursEntry, error)
+	checkEmpInCompanyFn    func(ctx context.Context, companyID, employeeID string) (bool, error)
+	checkWorkerOnProjectFn func(ctx context.Context, companyID, projectID, employeeID string) (bool, error)
+	listForManagerFn       func(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error)
+	getByIDFn              func(ctx context.Context, companyID, entryID string) (*dto.WorkerHoursDetail, error)
+	correctHoursFn         func(ctx context.Context, companyID, entryID string, newHours float64, reason, changedBy string) error
+	addCommentFn           func(ctx context.Context, companyID, entryID, authorUserID, text string) (*dto.WorkerHoursComment, error)
+	deleteEntryFn          func(ctx context.Context, companyID, entryID string) (*repositories.WorkerHoursForDelete, error)
 }
 
 func (m *mockWorkerHoursRepo) ListCompanyActiveProjects(ctx context.Context, companyID string) ([]dto.WorkerProject, error) {
@@ -75,6 +76,13 @@ func (m *mockWorkerHoursRepo) CheckEmployeeInCompany(ctx context.Context, compan
 		return m.checkEmpInCompanyFn(ctx, companyID, employeeID)
 	}
 	return true, nil // default: in-company
+}
+
+func (m *mockWorkerHoursRepo) CheckWorkerOnProject(ctx context.Context, companyID, projectID, employeeID string) (bool, error) {
+	if m.checkWorkerOnProjectFn != nil {
+		return m.checkWorkerOnProjectFn(ctx, companyID, projectID, employeeID)
+	}
+	return true, nil // default: on project
 }
 
 func (m *mockWorkerHoursRepo) ListForManager(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error) {
@@ -1098,6 +1106,25 @@ func TestSubmit_PE13_TargetNotInCompany_ValidationError(t *testing.T) {
 	var ve *ValidationError
 	if !errors.As(err, &ve) {
 		t.Errorf("expected ValidationError for foreign employee, got %v", err)
+	}
+}
+
+// TC-WH-PE-13b: Target employee in company but not assigned to the project → ValidationError.
+func TestSubmit_PE13b_TargetNotOnProject_ValidationError(t *testing.T) {
+	repo := &mockWorkerHoursRepo{
+		checkWorkerOnProjectFn: func(_ context.Context, _, _, _ string) (bool, error) {
+			return false, nil
+		},
+	}
+	svc := newWHSvc(repo)
+	req := baseReq()
+	targetEmp := "worker-emp-id"
+	req.WorkerEmployeeID = &targetEmp
+
+	_, err := svc.Submit(context.Background(), "comp", "poslovoda-emp", "user", "poslovoda", req)
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Errorf("expected ValidationError for worker not on project, got %v", err)
 	}
 }
 

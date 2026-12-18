@@ -217,7 +217,7 @@ export default function MyHoursPage() {
       fetchEntries()
     } else if (entry?.status === 'failed') {
       const errMsg = entry.lastError ?? 'Greška pri unosu sati.'
-      if (errMsg.includes('ovlast')) {
+      if (errMsg === 'Nemate ovlast za unos sati za ovaj projekt') {
         setPermissionRevoked(true)
         setSubmitError(null)
         fetchProjects()

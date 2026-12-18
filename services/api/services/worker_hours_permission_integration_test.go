@@ -316,6 +316,9 @@ func TestWHPermIntegration_05_TeamHoursRoleDefault_UpsertCalled(t *testing.T) {
 		checkEmpInCompanyFn: func(_ context.Context, _, _ string) (bool, error) {
 			return true, nil
 		},
+		checkWorkerOnProjectFn: func(_ context.Context, _, _, _ string) (bool, error) {
+			return true, nil // worker is assigned to this project
+		},
 		upsertFn: func(_ context.Context, _, workerEmpID, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
 			capturedWorkerID = workerEmpID
 			return &dto.WorkerHoursEntry{ID: "e1", WorkerID: workerEmpID}, nil

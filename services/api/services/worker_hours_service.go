@@ -52,6 +52,7 @@ type workerHoursRepoIface interface {
 	ListForWorkerDate(ctx context.Context, companyID, workerEmpID, workDate string) ([]dto.WorkerHoursEntry, error)
 	ListBeforeDate(ctx context.Context, companyID, workerEmpID, beforeDate string) ([]dto.WorkerHoursEntry, error)
 	CheckEmployeeInCompany(ctx context.Context, companyID, employeeID string) (bool, error)
+	CheckWorkerOnProject(ctx context.Context, companyID, projectID, employeeID string) (bool, error)
 
 	// Manager methods
 	ListForManager(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error)
@@ -153,6 +154,14 @@ func (s *WorkerHoursService) Submit(ctx context.Context, companyID, callerEmpID,
 		}
 		if !inCompany {
 			return nil, validationErr("Zaposlenik nije pronađen u ovoj kompaniji")
+		}
+		// Supervision scope: target worker must be assigned to the same project.
+		onProject, err := s.repo.CheckWorkerOnProject(ctx, companyID, req.ProjectID, *req.WorkerEmployeeID)
+		if err != nil {
+			return nil, fmt.Errorf("submit worker hours: %w", err)
+		}
+		if !onProject {
+			return nil, validationErr("Zaposlenik nije dodijeljen na ovaj projekt")
 		}
 		targetEmpID = *req.WorkerEmployeeID
 	} else {

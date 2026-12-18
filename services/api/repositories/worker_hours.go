@@ -643,3 +643,23 @@ func (r *WorkerHoursRepository) CheckEmployeeInCompany(ctx context.Context, comp
 	}
 	return exists, nil
 }
+
+// CheckWorkerOnProject returns true when the given employee has an active project
+// assignment on the specified project within the company. Used to enforce that
+// poslovoda may only submit team hours for workers assigned to the same project.
+func (r *WorkerHoursRepository) CheckWorkerOnProject(ctx context.Context, companyID, projectID, employeeID string) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM project_assignments
+			WHERE company_id  = $1::uuid
+			  AND project_id  = $2::uuid
+			  AND employee_id = $3::uuid
+			  AND active      = true
+		)
+	`, companyID, projectID, employeeID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("worker_hours.CheckWorkerOnProject: %w", err)
+	}
+	return exists, nil
+}
