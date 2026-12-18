@@ -76,8 +76,6 @@ func main() {
 
 	drRepo := repositories.NewDailyReportRepository(db)
 	rmeRepo := repositories.NewReportMaterialEffectsRepository(db)
-	drSvc := services.NewDailyReportService(db, drRepo, auditRepo, rmeRepo)
-	drHandler := handlers.NewDailyReportHandler(drSvc)
 
 	attachRepo := repositories.NewDailyReportAttachmentsRepository(db)
 	attachSvc := services.NewDailyReportAttachmentsService(attachRepo, storageSvc)
@@ -144,6 +142,9 @@ func main() {
 	permEval := permissions.NewEvaluator(overrideRepo, projRepo, nil, nil)
 	permSvc := services.NewPermissionManagementService(db, overrideRepo, empRepo, projRepo, auditRepo, permEval)
 	permHandler := handlers.NewPermissionHandler(permSvc)
+
+	drSvc := services.NewDailyReportService(db, drRepo, auditRepo, rmeRepo, permEval)
+	drHandler := handlers.NewDailyReportHandler(drSvc)
 
 	mpRepo := repositories.NewMaterialPurchasesRepository(db)
 	mpSvc := services.NewMaterialPurchasesService(mpRepo, auditRepo, storageSvc, permEval)

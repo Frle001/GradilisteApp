@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/gradiliste/api/dto"
+	"github.com/gradiliste/api/permissions"
 	"github.com/gradiliste/api/repositories"
 )
 
@@ -18,6 +19,7 @@ var ErrDailyReportForbidden = errors.New("access denied to this daily report")
 var ErrDailyReportNotEditable = errors.New("report cannot be edited in its current status")
 var ErrDailyReportInvalidStatus = errors.New("report is not in a state that allows this action")
 var ErrInsufficientMaterialStock = errors.New("Nema dovoljno dostupnog materijala.")
+var ErrDailyReportNotPermitted = errors.New("not permitted to create daily reports for this project")
 
 type drRepoIface interface {
 	List(ctx context.Context, companyID string, f dto.DailyReportFilter) ([]dto.DailyReportListItem, error)
@@ -51,6 +53,7 @@ type DailyReportService struct {
 	drRepo              drRepoIface
 	auditRepo           auditLogRepoIface
 	materialEffectsRepo materialEffectsRepoIface
+	permEval            permissions.PermissionEvaluator
 }
 
 func NewDailyReportService(
@@ -58,8 +61,9 @@ func NewDailyReportService(
 	drRepo *repositories.DailyReportRepository,
 	auditRepo *repositories.AuditRepository,
 	materialEffectsRepo *repositories.ReportMaterialEffectsRepository,
+	permEval permissions.PermissionEvaluator,
 ) *DailyReportService {
-	return &DailyReportService{db: db, drRepo: drRepo, auditRepo: auditRepo, materialEffectsRepo: materialEffectsRepo}
+	return &DailyReportService{db: db, drRepo: drRepo, auditRepo: auditRepo, materialEffectsRepo: materialEffectsRepo, permEval: permEval}
 }
 
 // ── List ──────────────────────────────────────────────────────────────────────
@@ -90,6 +94,20 @@ func (s *DailyReportService) GetByID(ctx context.Context, id, companyID, callerR
 // ── Create ────────────────────────────────────────────────────────────────────
 
 func (s *DailyReportService) Create(ctx context.Context, companyID, callerUserID, callerEmpID, callerRole string, req dto.CreateDailyReportRequest) (string, error) {
+	// Permission check: an explicit denial blocks creation for this project.
+	// SourceNoPermission preserves the existing baseline where writeRoles can
+	// create reports for all active projects without project assignment.
+	{
+		pidRef := req.ProjectID
+		actor := permissions.ActorFromAuth(callerEmpID, companyID, callerRole)
+		dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+			Actor: actor, Key: permissions.DailyReportCreate, ProjectID: &pidRef,
+		})
+		if !drCreatePermitted(dec) {
+			return "", ErrDailyReportNotPermitted
+		}
+	}
+
 	poslovodaEmpID, err := s.resolvePoslovodaID(callerRole, callerEmpID)
 	if err != nil {
 		return "", err
@@ -139,6 +157,19 @@ func (s *DailyReportService) Update(ctx context.Context, id, companyID, callerUs
 	status, poslovodaID, _, err := s.drRepo.GetByIDForEdit(ctx, id, companyID)
 	if err != nil {
 		return nil, err
+	}
+
+	// Permission check for edit_own (global scope; ownership check follows below).
+	// Management-level editing privileges are preserved via the route-level guard
+	// (direktor/inzenjer reach this code and return SourceRoleDefault → allowed).
+	{
+		actor := permissions.ActorFromAuth(callerEmpID, companyID, callerRole)
+		dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+			Actor: actor, Key: permissions.DailyReportEditOwn,
+		})
+		if !dec.Allowed {
+			return nil, ErrDailyReportForbidden
+		}
 	}
 
 	if err := s.checkEditPermission(callerRole, callerEmpID, poslovodaID, status); err != nil {
@@ -277,16 +308,45 @@ func (s *DailyReportService) Reject(ctx context.Context, id, companyID, callerUs
 
 func (s *DailyReportService) GetFormData(ctx context.Context, companyID, callerEmpID, callerRole, projectID string) (*dto.DailyReportFormData, error) {
 	var (
-		projects  []dto.FormDataProject
 		workers   []dto.FormDataWorker
 		materials []dto.FormDataMaterial
 		err       error
 	)
 
-	projects, err = s.drRepo.GetActiveProjects(ctx, companyID)
+	allProjects, err := s.drRepo.GetActiveProjects(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}
+
+	// Filter projects by effective permission.
+	// drCreatePermitted treats SourceNoPermission as allowed, preserving the existing
+	// baseline where writeRoles can create reports for all active projects without
+	// needing a project assignment. Only explicit denials remove a project.
+	projectIDs := make([]string, len(allProjects))
+	for i, p := range allProjects {
+		projectIDs[i] = p.ID
+	}
+	actor := permissions.ActorFromAuth(callerEmpID, companyID, callerRole)
+	decisions := s.permEval.EvaluateBatch(ctx, actor, permissions.DailyReportCreate, projectIDs)
+	projects := make([]dto.FormDataProject, 0, len(allProjects))
+	for _, p := range allProjects {
+		if dec, ok := decisions[p.ID]; ok && drCreatePermitted(dec) {
+			projects = append(projects, p)
+		}
+	}
+
+	// If a specific project is requested, re-evaluate to block stale form data
+	// where the permission was revoked after the form was initially loaded.
+	if projectID != "" {
+		pidRef := projectID
+		dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+			Actor: actor, Key: permissions.DailyReportCreate, ProjectID: &pidRef,
+		})
+		if !drCreatePermitted(dec) {
+			return nil, ErrForbidden
+		}
+	}
+
 	switch callerRole {
 	case "poslovoda":
 		if callerEmpID == "" {
@@ -316,6 +376,14 @@ func (s *DailyReportService) GetFormData(ctx context.Context, companyID, callerE
 		Workers:   workers,
 		Materials: materials,
 	}, nil
+}
+
+// drCreatePermitted reports whether a permission decision permits daily report
+// creation. SourceNoPermission is treated as allowed because the existing baseline
+// for the daily reports module does not restrict writeRoles by project assignment —
+// only explicit denials should remove access.
+func drCreatePermitted(dec permissions.PermissionDecision) bool {
+	return dec.Allowed || dec.Source == permissions.SourceNoPermission
 }
 
 // ── Validation ────────────────────────────────────────────────────────────────

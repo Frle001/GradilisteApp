@@ -48,7 +48,17 @@ export default function EditDailyReportPage() {
   }, [report, user, canEdit, router, params.id])
 
   async function handleSubmit(payload: CreateDailyReportPayload): Promise<void> {
-    await apiClient.put(`/daily-reports/${params.id}`, payload)
+    try {
+      await apiClient.put(`/daily-reports/${params.id}`, payload)
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403) {
+        // edit_own permission was revoked after the form was loaded — redirect to view.
+        router.replace(`/dashboard/daily-reports/${params.id}`)
+        return
+      }
+      throw err
+    }
   }
 
   if (isLoading) return <LoadingScreen />

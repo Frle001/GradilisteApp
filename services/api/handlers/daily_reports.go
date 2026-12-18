@@ -154,6 +154,10 @@ func respondDailyReportError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"error": "Izvještaj za ovaj projekt, poslovođu i datum već postoji"})
 	case errors.Is(err, services.ErrDailyReportForbidden):
 		c.JSON(http.StatusForbidden, gin.H{"error": "Nemate pristup ovom izvještaju"})
+	case errors.Is(err, services.ErrDailyReportNotPermitted):
+		c.JSON(http.StatusForbidden, gin.H{"error": "Nemate ovlast za kreiranje izvještaja za ovaj projekt"})
+	case errors.Is(err, services.ErrForbidden):
+		c.JSON(http.StatusForbidden, gin.H{"error": "Pristup odbijen"})
 	case errors.Is(err, services.ErrDailyReportNotEditable):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "Odobreni izvještaj se ne može mijenjati"})
 	case errors.Is(err, services.ErrDailyReportInvalidStatus):

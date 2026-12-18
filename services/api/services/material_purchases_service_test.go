@@ -90,11 +90,15 @@ func (m *mockMPRepo) Update(_ context.Context, _ repositories.UpdatePurchasePara
 // mockEval is a test double for permissions.PermissionEvaluator.
 type mockEval struct {
 	evaluateResult    permissions.PermissionDecision
+	evaluateFn        func(permissions.PermissionRequest) permissions.PermissionDecision
 	batchResults      map[string]permissions.PermissionDecision
 	batchDefaultAllow bool
 }
 
-func (m *mockEval) Evaluate(_ context.Context, _ permissions.PermissionRequest) permissions.PermissionDecision {
+func (m *mockEval) Evaluate(_ context.Context, req permissions.PermissionRequest) permissions.PermissionDecision {
+	if m.evaluateFn != nil {
+		return m.evaluateFn(req)
+	}
 	return m.evaluateResult
 }
 
@@ -523,11 +527,10 @@ func TestCatalogue_TC21_MaterialPurchaseCreateIsEnforced(t *testing.T) {
 	}
 }
 
-// TC-22: Other keys are not marked Enforced yet.
+// TC-22: Keys for modules not yet integrated are not marked Enforced.
+// daily_reports.create and daily_reports.edit_own are now enforced (Phase 4.2).
 func TestCatalogue_TC22_OtherKeysNotEnforcedYet(t *testing.T) {
 	notEnforced := []permissions.Key{
-		permissions.DailyReportCreate,
-		permissions.DailyReportEditOwn,
 		permissions.WorkerHoursSubmitOwn,
 		permissions.WorkerHoursSubmitTeam,
 		permissions.WarehouseIssue,
