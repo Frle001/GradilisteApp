@@ -7,8 +7,11 @@ import (
 	"time"
 
 	"github.com/gradiliste/api/dto"
+	"github.com/gradiliste/api/permissions"
 	"github.com/gradiliste/api/repositories"
 )
+
+var ErrWorkerHoursNotPermitted = errors.New("not permitted to submit worker hours for this project")
 
 // DeleteEntry removes a project-based worker-hours entry.
 // Only direktor and inženjer may call this. Management-hours entries (project_id IS NULL)
@@ -48,6 +51,7 @@ type workerHoursRepoIface interface {
 	Upsert(ctx context.Context, companyID, workerEmpID, projectID, workDate string, hoursWorked float64, notes, workDescription *string, submittedByUserID string, clientSubmissionID *string) (*dto.WorkerHoursEntry, error)
 	ListForWorkerDate(ctx context.Context, companyID, workerEmpID, workDate string) ([]dto.WorkerHoursEntry, error)
 	ListBeforeDate(ctx context.Context, companyID, workerEmpID, beforeDate string) ([]dto.WorkerHoursEntry, error)
+	CheckEmployeeInCompany(ctx context.Context, companyID, employeeID string) (bool, error)
 
 	// Manager methods
 	ListForManager(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error)
@@ -60,21 +64,35 @@ type workerHoursRepoIface interface {
 type WorkerHoursService struct {
 	repo      workerHoursRepoIface
 	auditRepo auditLogRepoIface
+	permEval  permissions.PermissionEvaluator
 }
 
-func NewWorkerHoursService(repo workerHoursRepoIface, auditRepo auditLogRepoIface) *WorkerHoursService {
-	return &WorkerHoursService{repo: repo, auditRepo: auditRepo}
+func NewWorkerHoursService(repo workerHoursRepoIface, auditRepo auditLogRepoIface, permEval permissions.PermissionEvaluator) *WorkerHoursService {
+	return &WorkerHoursService{repo: repo, auditRepo: auditRepo, permEval: permEval}
 }
 
-// ListCompanyProjects returns all active projects in the company.
-// Both radnik and poslovoda may submit hours to any active company project.
-func (s *WorkerHoursService) ListCompanyProjects(ctx context.Context, companyID, callerRole string) ([]dto.WorkerProject, error) {
+// ListCompanyProjects returns active projects available to the caller for own-hours submission.
+// An explicit denial on worker_hours.submit_own returns an empty list rather than an error,
+// so the form shows "no projects" and blocks further submission naturally.
+func (s *WorkerHoursService) ListCompanyProjects(ctx context.Context, companyID, callerRole, callerEmpID string) ([]dto.WorkerProject, error) {
 	switch callerRole {
 	case "radnik", "poslovoda":
-		return s.repo.ListCompanyActiveProjects(ctx, companyID)
 	default:
 		return nil, ErrForbidden
 	}
+
+	dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+		Actor: permissions.ActorFromAuth(callerEmpID, companyID, callerRole),
+		Key:   permissions.WorkerHoursSubmitOwn,
+	})
+	if dec.Source == permissions.SourceRepositoryError {
+		return nil, fmt.Errorf("list worker hours projects: permission evaluator error")
+	}
+	if !dec.Allowed {
+		return []dto.WorkerProject{}, nil
+	}
+
+	return s.repo.ListCompanyActiveProjects(ctx, companyID)
 }
 
 // ListForDate returns the employee's hour entries for a given date.
@@ -95,17 +113,60 @@ func (s *WorkerHoursService) ListHistory(ctx context.Context, companyID, workerE
 	return s.repo.ListBeforeDate(ctx, companyID, workerEmpID, today)
 }
 
-// Submit validates and upserts the employee's hours for today.
-// Both radnik and poslovoda use the same validation and upsert flow.
-// work_description is accepted from any role but only surfaced in the poslovoda UI.
-func (s *WorkerHoursService) Submit(ctx context.Context, companyID, workerEmpID, callerUserID, callerRole string, req dto.SubmitWorkerHoursRequest) (*dto.WorkerHoursEntry, error) {
+// Submit validates and upserts worker hours for today.
+//
+// Own-hours path (default): caller submits their own hours; worker_hours.submit_own is
+// evaluated globally (ScopeGlobal) — an explicit denial blocks the entire operation.
+//
+// Team-hours path: triggered when req.WorkerEmployeeID is set to a different employee ID.
+// Caller must be poslovoda; worker_hours.submit_team is evaluated per-project (ScopeProject).
+// The target worker must be an active member of the same company.
+func (s *WorkerHoursService) Submit(ctx context.Context, companyID, callerEmpID, callerUserID, callerRole string, req dto.SubmitWorkerHoursRequest) (*dto.WorkerHoursEntry, error) {
 	switch callerRole {
 	case "radnik", "poslovoda":
 	default:
 		return nil, ErrForbidden
 	}
 
-	// Enforce today-only in Europe/Zagreb timezone
+	// Resolve target employee and permission key.
+	targetEmpID := callerEmpID
+	isTeamSubmission := req.WorkerEmployeeID != nil && *req.WorkerEmployeeID != callerEmpID
+
+	if isTeamSubmission {
+		// Team-hours: only poslovoda may submit on behalf of another worker.
+		if callerRole != "poslovoda" {
+			return nil, ErrForbidden
+		}
+		projID := req.ProjectID
+		dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+			Actor:     permissions.ActorFromAuth(callerEmpID, companyID, callerRole),
+			Key:       permissions.WorkerHoursSubmitTeam,
+			ProjectID: &projID,
+		})
+		if !dec.Allowed {
+			return nil, ErrWorkerHoursNotPermitted
+		}
+		// Company isolation: target worker must be active in the same company.
+		inCompany, err := s.repo.CheckEmployeeInCompany(ctx, companyID, *req.WorkerEmployeeID)
+		if err != nil {
+			return nil, fmt.Errorf("submit worker hours: %w", err)
+		}
+		if !inCompany {
+			return nil, validationErr("Zaposlenik nije pronađen u ovoj kompaniji")
+		}
+		targetEmpID = *req.WorkerEmployeeID
+	} else {
+		// Own-hours: worker_hours.submit_own (ScopeGlobal).
+		dec := s.permEval.Evaluate(ctx, permissions.PermissionRequest{
+			Actor: permissions.ActorFromAuth(callerEmpID, companyID, callerRole),
+			Key:   permissions.WorkerHoursSubmitOwn,
+		})
+		if !dec.Allowed {
+			return nil, ErrWorkerHoursNotPermitted
+		}
+	}
+
+	// Enforce today-only in Europe/Zagreb timezone.
 	loc, _ := time.LoadLocation("Europe/Zagreb")
 	today := time.Now().In(loc).Format("2006-01-02")
 	if req.WorkDate != today {
@@ -116,7 +177,7 @@ func (s *WorkerHoursService) Submit(ctx context.Context, companyID, workerEmpID,
 		return nil, validationErr("Broj sati mora biti između 0 i 24")
 	}
 
-	// Validate project belongs to company and is active
+	// Validate project belongs to company and is active.
 	status, err := s.repo.GetProjectStatus(ctx, companyID, req.ProjectID)
 	if err != nil {
 		return nil, fmt.Errorf("submit worker hours: %w", err)
@@ -128,8 +189,8 @@ func (s *WorkerHoursService) Submit(ctx context.Context, companyID, workerEmpID,
 		return nil, validationErr("Sati se mogu unositi samo za aktivne projekte")
 	}
 
-	// Enforce daily total ≤ 24 across all projects
-	otherHours, err := s.repo.GetOtherProjectsHoursForDate(ctx, companyID, workerEmpID, req.ProjectID, req.WorkDate)
+	// Enforce daily total ≤ 24 across all projects for the target worker.
+	otherHours, err := s.repo.GetOtherProjectsHoursForDate(ctx, companyID, targetEmpID, req.ProjectID, req.WorkDate)
 	if err != nil {
 		return nil, fmt.Errorf("submit worker hours: %w", err)
 	}
@@ -137,7 +198,7 @@ func (s *WorkerHoursService) Submit(ctx context.Context, companyID, workerEmpID,
 		return nil, validationErr(fmt.Sprintf("Ukupni sati za danas bi premašili 24 sata (već upisano: %.1f h na ostalim projektima)", otherHours))
 	}
 
-	entry, err := s.repo.Upsert(ctx, companyID, workerEmpID, req.ProjectID, req.WorkDate, req.HoursWorked, req.Notes, req.WorkDescription, callerUserID, req.ClientSubmissionID)
+	entry, err := s.repo.Upsert(ctx, companyID, targetEmpID, req.ProjectID, req.WorkDate, req.HoursWorked, req.Notes, req.WorkDescription, callerUserID, req.ClientSubmissionID)
 	if errors.Is(err, repositories.ErrSubmissionConflict) {
 		return nil, ErrSubmissionConflict
 	}

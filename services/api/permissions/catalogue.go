@@ -190,6 +190,7 @@ var catalogue = []Definition{
 		Ceiling:       "",
 		AllowGrant:    true,
 		AllowDeny:     true,
+		Enforced:      true,
 	},
 	{
 		Key:           WorkerHoursSubmitTeam,
@@ -200,6 +201,7 @@ var catalogue = []Definition{
 		Ceiling:       "poslovoda",
 		AllowGrant:    false, // only poslovoda can hold this by design; use project assignment instead
 		AllowDeny:     true,
+		Enforced:      true,
 	},
 	{
 		Key:           WarehouseIssue,

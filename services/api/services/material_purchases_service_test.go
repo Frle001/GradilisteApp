@@ -528,11 +528,10 @@ func TestCatalogue_TC21_MaterialPurchaseCreateIsEnforced(t *testing.T) {
 }
 
 // TC-22: Keys for modules not yet integrated are not marked Enforced.
-// daily_reports.create and daily_reports.edit_own are now enforced (Phase 4.2).
+// daily_reports.create, daily_reports.edit_own (Phase 4.2) and
+// worker_hours.submit_own, worker_hours.submit_team (Phase 4.3) are now enforced.
 func TestCatalogue_TC22_OtherKeysNotEnforcedYet(t *testing.T) {
 	notEnforced := []permissions.Key{
-		permissions.WorkerHoursSubmitOwn,
-		permissions.WorkerHoursSubmitTeam,
 		permissions.WarehouseIssue,
 		permissions.WarehouseReturn,
 		permissions.DocumentsView,

@@ -1512,3 +1512,127 @@ Build tag: `//go:build integration`
 - No production data modified
 - No permissions broadened (only enforcement wired to existing catalogue definitions)
 - No new DB migrations required
+
+---
+
+## Phase 4.3 — Worker Hours Permission Enforcement
+
+**Branch:** `feat/permissions-phase-4-worker-hours`
+**Date:** 2026-12-18
+**Status:** Complete — unit tests PASS (22 PE tests), integration tests PASS (7 DB-WH tests), full CI verification PASS
+
+### What was built
+
+Wires the `PermissionEvaluator` into the worker hours module so that `worker_hours.submit_own` (ScopeGlobal) and `worker_hours.submit_team` (ScopeProject) overrides have operational effect. Marks both keys `Enforced: true` in the catalogue. Adds team-hours submission path (poslovoda submitting hours on behalf of a supervised radnik).
+
+### Key design decisions
+
+- **`submit_own` is ScopeGlobal**: radnik/poslovoda get `SourceRoleDefault → Allowed: true` with no project assignment needed. A single `Evaluate` call with no ProjectID gates both `ListCompanyProjects` and own-hours `Submit`.
+- **`submit_own` denied → empty list, not error**: `ListCompanyProjects` returns `[]` (empty) instead of 403 when submit_own is denied, so the form shows "no projects" and blocks submission naturally.
+- **`submit_team` is ScopeProject with `AllowGrant: false`**: poslovoda can only submit team hours if assigned to the project (SourceAssignment) and no explicit deny exists. Radnik can never receive a team-hours grant.
+- **Team-hours path**: triggered when `WorkerEmployeeID != callerEmpID` in the request. Requires callerRole == "poslovoda", evaluates `submit_team` with ProjectID, then verifies target worker belongs to the same company.
+- **`ErrWorkerHoursNotPermitted`**: new sentinel error → HTTP 403 "Nemate ovlast za unos sati za ovaj projekt".
+- **`CheckEmployeeInCompany`**: new repo method for company isolation on team-hours path.
+
+### Files changed
+
+| File | Change |
+|------|--------|
+| `services/api/dto/worker_hours.go` | Added `WorkerEmployeeID *string` field to `SubmitWorkerHoursRequest` |
+| `services/api/repositories/worker_hours.go` | Added `CheckEmployeeInCompany` method |
+| `services/api/services/worker_hours_service.go` | Full permission integration (own-hours + team-hours paths), `ErrWorkerHoursNotPermitted` sentinel |
+| `services/api/handlers/worker_hours.go` | `ListProjects` passes `employeeID`; Submit handles 403 error |
+| `services/api/main.go` | Moved `whSvc` creation after `permEval`; passes `permEval` to constructor |
+| `services/api/permissions/catalogue.go` | `WorkerHoursSubmitOwn.Enforced = true`, `WorkerHoursSubmitTeam.Enforced = true` |
+| `services/api/services/worker_hours_service_test.go` | Mock updated with `checkEmpInCompanyFn`; 22 PE tests added; existing tests updated |
+| `services/api/services/material_purchases_service_test.go` | TC-22 updated: removed WH keys from `notEnforced` list |
+| `services/api/services/worker_hours_permission_integration_test.go` | New: 7 DB-WH integration tests |
+| `apps/web/app/dashboard/my-hours/page.tsx` | 403 detection in direct fallback + offline sync error; `permissionRevoked` state; revocation banner |
+
+### Authorization behavior changes
+
+| Scenario | Before | After |
+|----------|--------|-------|
+| Radnik views project list | All active projects | Empty list if `submit_own` explicitly denied |
+| Radnik submits own hours | Allowed by role | `ErrWorkerHoursNotPermitted` (HTTP 403) if explicitly denied |
+| Poslovoda submits own hours | Allowed by role | Same as radnik — `submit_own` gated |
+| Poslovoda submits for another worker | No path | Requires `submit_team` ScopeProject (assignment + no deny) |
+| Direktor/inženjer corrections, deletions | Allowed | Unchanged — not gated by evaluator |
+
+### Unit test results (PE tests)
+
+22 permission-enforcement tests in `worker_hours_service_test.go`. All PASS.
+
+| Range | Coverage |
+|-------|----------|
+| TC-WH-PE-01..04 | ListCompanyProjects: radnik/poslovoda baseline, role gate, submit_own deny → empty list |
+| TC-WH-PE-05..08 | Submit own-hours: role gate, project status, today-only, 24h cap |
+| TC-WH-PE-09..12 | Submit own-hours: explicit deny, explicit grant, SourceRepositoryError, offline idempotency |
+| TC-WH-PE-13..16 | Team-hours: role gate (radnik/inzenjer), caller == target treated as own, explicit deny |
+| TC-WH-PE-17..20 | Team-hours: worker not in company, role-default allowed (assigned), SourceRepositoryError |
+| TC-WH-PE-21..22 | Catalogue: submit_own Enforced, submit_team Enforced (via TC-22 MP test) |
+
+### Integration test results (DB-WH tests)
+
+Executed against PostgreSQL 16.14 in Docker. All 7 tests PASS.
+
+| Test | Scenario | Result |
+|------|----------|--------|
+| DB-WH-01 | Explicit deny on submit_own → ListCompanyProjects returns empty; repo never called | PASS |
+| DB-WH-02 | Explicit deny on submit_own → Submit returns ErrWorkerHoursNotPermitted; Upsert never called | PASS |
+| DB-WH-03 | Revocation of submit_own deny → ListCompanyProjects restores full project list | PASS |
+| DB-WH-04 | Poslovoda assigned to project + explicit deny on submit_team → Submit returns ErrWorkerHoursNotPermitted | PASS |
+| DB-WH-05 | Poslovoda assigned to project, no override → submit_team by role default (SourceAssignment) → Upsert called for target worker | PASS |
+| DB-WH-06 | Denied own-hours submit leaves no rows; Upsert never called | PASS |
+| DB-WH-07 | WH deny override for radnik does not affect MP or DR evaluators for other employees | PASS |
+
+Integration test file: `services/api/services/worker_hours_permission_integration_test.go`
+Build tag: `//go:build integration`
+
+**Note on DB-WH-05**: `submit_team` is ScopeProject and `roleRequiresAssignment("poslovoda") = true`. Poslovoda must be assigned to the project to access team-hours by role default. Without assignment, the evaluator returns `SourceNoPermission`. Tests DB-WH-04 and DB-WH-05 both set up a project assignment to test the meaningful deny vs. allow distinction.
+
+### Frontend changes
+
+`apps/web/app/dashboard/my-hours/page.tsx` (the operative page for radnik/poslovoda):
+- **Route confirmed**: `/dashboard/my-hours` is the actual form page; `/dashboard/radni-sati` is a navigation hub that routes to it.
+- **`permissionRevoked` state**: set to `true` on 403 from either the direct fallback path (`response.status === 403`) or the offline sync engine (`entry.lastError?.includes('ovlast')`).
+- **Revocation banner**: amber alert shown above the form; "Ovlast uklonjena" header with "Nemate više ovlast za unos sati" message; "Pokušaj ponovo" button re-fetches projects.
+- **Form state preserved**: `hours`, `notes`, `workDescription` are NOT cleared on 403, allowing the user to retry if permissions are restored.
+- **Project list refresh**: `fetchProjects()` is called on 403 (returns empty list from denied evaluator); clears `permissionRevoked` if projects come back non-empty.
+- **Desktop/mobile**: banner uses flex layout with `min-w-0` and responsive text sizes; compatible with existing AppShell responsive structure.
+
+### CI results
+
+| Check | Result |
+|-------|--------|
+| `gofmt -l .` (all Phase 4.3 files, Linux/Docker) | PASS |
+| `go vet ./...` | PASS |
+| `go test ./... -timeout 60s` (all 11 packages) | PASS |
+| `go build -o /dev/null .` (main API) | PASS |
+| `go build -o /dev/null ./cmd/create-admin` | PASS |
+| `npx tsc --noEmit` | PASS |
+| `npx next build` | PASS |
+| `git diff --check` | PASS (no new trailing whitespace) |
+| Integration tests (`-tags integration ./services/...`) | PASS (all 7 DB-WH tests) |
+
+### Verification checklist
+
+1. **Radnik baseline preserved**: All active projects available without formal project assignment. `submit_own` is ScopeGlobal → `SourceRoleDefault` → no assignment query. Verified by DB-WH-01 (projects present before deny) and PE-01. ✓
+2. **Explicit deny has operational effect**: submit_own deny → empty project list + 403 on submit. Verified by DB-WH-01, DB-WH-02, PE-04, PE-09. ✓
+3. **Revocation restores baseline**: After override is revoked, full project list is returned. Verified by DB-WH-03. ✓
+4. **Team-hours requires assignment**: Poslovoda must be assigned to the project for `submit_team` to be allowed by role default. Verified by DB-WH-04 (assigned + deny → 403), DB-WH-05 (assigned + no deny → allowed). ✓
+5. **Company isolation**: `CheckEmployeeInCompany` verifies target worker belongs to caller's company before team-hours upsert. Verified by PE-17. ✓
+6. **Direktor/inženjer unaffected**: Management corrections and deletions remain gated by `RequireRoles` only. `submit_own`/`submit_team` checks only run for radnik/poslovoda paths. ✓
+7. **Denied submit leaves no DB rows**: Upsert is never called when permission is denied. Verified by DB-WH-02, DB-WH-06, PE-09, PE-16. ✓
+8. **Cross-module isolation**: WH override for radnik does not affect MP or DR decisions for other employees. Verified by DB-WH-07. ✓
+9. **Catalogue enforcement flags**: Both WH keys marked `Enforced: true`. TC-22 updated. Verified by PE-21, TC-22. ✓
+10. **No push or merge performed**: Changes committed to `feat/permissions-phase-4-worker-hours` only. ✓
+
+### Constraints respected
+
+- No push or merge performed
+- No Phase 4.4 started
+- No existing migration history modified
+- No production data modified
+- No permissions broadened (only enforcement wired to existing catalogue definitions)
+- No new DB migrations required

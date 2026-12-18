@@ -11,6 +11,10 @@ type SubmitWorkerHoursRequest struct {
 	Notes              *string `json:"notes"`
 	WorkDescription    *string `json:"work_description"`
 	ClientSubmissionID *string `json:"client_submission_id"`
+	// WorkerEmployeeID, when set to a different employee's ID, triggers the
+	// team-hours path: the caller (poslovoda) submits on behalf of that worker.
+	// Omitted or equal to the caller's own employee ID → own-hours path.
+	WorkerEmployeeID *string `json:"worker_employee_id"`
 }
 
 type CorrectWorkerHoursRequest struct {

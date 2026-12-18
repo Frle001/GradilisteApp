@@ -70,11 +70,16 @@ export default function MyHoursPage() {
   const [refreshing, setRefreshing] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null)
+  const [permissionRevoked, setPermissionRevoked] = useState(false)
 
   const fetchProjects = useCallback(() => {
     setLoadingProjects(true)
     apiClient.get('/worker-hours/projects')
-      .then(res => setProjects(res.data.projects ?? []))
+      .then(res => {
+        const list: WorkerProject[] = res.data.projects ?? []
+        setProjects(list)
+        if (list.length > 0) setPermissionRevoked(false)
+      })
       .catch(() => setFetchError('Greška pri dohvatu projekata.'))
       .finally(() => setLoadingProjects(false))
   }, [])
@@ -190,8 +195,15 @@ export default function MyHoursPage() {
         setSubmitSuccess('Sati su uspješno upisani.')
         fetchEntries()
       } catch (err: unknown) {
+        const status = (err as { response?: { status?: number } })?.response?.status
         const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error
-        setSubmitError(msg ?? 'Greška pri unosu sati.')
+        if (status === 403) {
+          setPermissionRevoked(true)
+          setSubmitError(null)
+          fetchProjects()
+        } else {
+          setSubmitError(msg ?? 'Greška pri unosu sati.')
+        }
       }
       setSubmitting(false)
       return
@@ -204,7 +216,14 @@ export default function MyHoursPage() {
       setSubmitSuccess('Sati su uspješno upisani.')
       fetchEntries()
     } else if (entry?.status === 'failed') {
-      setSubmitError(entry.lastError ?? 'Greška pri unosu sati.')
+      const errMsg = entry.lastError ?? 'Greška pri unosu sati.'
+      if (errMsg.includes('ovlast')) {
+        setPermissionRevoked(true)
+        setSubmitError(null)
+        fetchProjects()
+      } else {
+        setSubmitError(errMsg)
+      }
     } else {
       setSubmitSuccess('Sati su lokalno snimljeni i bit će poslani kada se povežete.')
     }
@@ -264,6 +283,26 @@ export default function MyHoursPage() {
         {fetchError && (
           <div className="bg-red-900/30 border border-red-800/60 rounded-lg px-4 py-3">
             <p className="text-red-300 text-sm">{fetchError}</p>
+          </div>
+        )}
+
+        {permissionRevoked && (
+          <div className="flex items-start gap-3 bg-amber-900/25 border border-amber-700/50 rounded-xl px-4 py-3.5">
+            <svg className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M12 9v2m0 4h.01M12 3a9 9 0 110 18A9 9 0 0112 3z" />
+            </svg>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold text-amber-300">Ovlast uklonjena</p>
+              <p className="text-xs text-amber-200/70 mt-0.5">
+                Nemate više ovlast za unos sati. Ako smatrate da je ovo pogreška, obratite se nadređenom.
+              </p>
+              <button
+                onClick={fetchProjects}
+                className="mt-2 text-xs text-amber-300 hover:text-amber-200 underline underline-offset-2 transition-colors"
+              >
+                Pokušaj ponovo
+              </button>
+            </div>
           </div>
         )}
 

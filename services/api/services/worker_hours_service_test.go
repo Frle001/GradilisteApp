@@ -7,23 +7,25 @@ import (
 	"time"
 
 	"github.com/gradiliste/api/dto"
+	"github.com/gradiliste/api/permissions"
 	"github.com/gradiliste/api/repositories"
 )
 
 // ── Mock repository ───────────────────────────────────────────────────────────
 
 type mockWorkerHoursRepo struct {
-	listAllProjectsFn  func(ctx context.Context, companyID string) ([]dto.WorkerProject, error)
-	getProjectStatusFn func(ctx context.Context, companyID, projectID string) (string, error)
-	otherHoursFn       func(ctx context.Context, companyID, workerEmpID, projectID, workDate string) (float64, error)
-	upsertFn           func(ctx context.Context, companyID, workerEmpID, projectID, workDate string, hours float64, notes, workDescription *string, submittedBy string, clientSubmissionID *string) (*dto.WorkerHoursEntry, error)
-	listForDateFn      func(ctx context.Context, companyID, workerEmpID, workDate string) ([]dto.WorkerHoursEntry, error)
-	listBeforeDateFn   func(ctx context.Context, companyID, workerEmpID, beforeDate string) ([]dto.WorkerHoursEntry, error)
-	listForManagerFn   func(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error)
-	getByIDFn          func(ctx context.Context, companyID, entryID string) (*dto.WorkerHoursDetail, error)
-	correctHoursFn     func(ctx context.Context, companyID, entryID string, newHours float64, reason, changedBy string) error
-	addCommentFn       func(ctx context.Context, companyID, entryID, authorUserID, text string) (*dto.WorkerHoursComment, error)
-	deleteEntryFn      func(ctx context.Context, companyID, entryID string) (*repositories.WorkerHoursForDelete, error)
+	listAllProjectsFn   func(ctx context.Context, companyID string) ([]dto.WorkerProject, error)
+	getProjectStatusFn  func(ctx context.Context, companyID, projectID string) (string, error)
+	otherHoursFn        func(ctx context.Context, companyID, workerEmpID, projectID, workDate string) (float64, error)
+	upsertFn            func(ctx context.Context, companyID, workerEmpID, projectID, workDate string, hours float64, notes, workDescription *string, submittedBy string, clientSubmissionID *string) (*dto.WorkerHoursEntry, error)
+	listForDateFn       func(ctx context.Context, companyID, workerEmpID, workDate string) ([]dto.WorkerHoursEntry, error)
+	listBeforeDateFn    func(ctx context.Context, companyID, workerEmpID, beforeDate string) ([]dto.WorkerHoursEntry, error)
+	checkEmpInCompanyFn func(ctx context.Context, companyID, employeeID string) (bool, error)
+	listForManagerFn    func(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error)
+	getByIDFn           func(ctx context.Context, companyID, entryID string) (*dto.WorkerHoursDetail, error)
+	correctHoursFn      func(ctx context.Context, companyID, entryID string, newHours float64, reason, changedBy string) error
+	addCommentFn        func(ctx context.Context, companyID, entryID, authorUserID, text string) (*dto.WorkerHoursComment, error)
+	deleteEntryFn       func(ctx context.Context, companyID, entryID string) (*repositories.WorkerHoursForDelete, error)
 }
 
 func (m *mockWorkerHoursRepo) ListCompanyActiveProjects(ctx context.Context, companyID string) ([]dto.WorkerProject, error) {
@@ -66,6 +68,13 @@ func (m *mockWorkerHoursRepo) ListBeforeDate(ctx context.Context, companyID, wor
 		return m.listBeforeDateFn(ctx, companyID, workerEmpID, beforeDate)
 	}
 	return []dto.WorkerHoursEntry{}, nil
+}
+
+func (m *mockWorkerHoursRepo) CheckEmployeeInCompany(ctx context.Context, companyID, employeeID string) (bool, error) {
+	if m.checkEmpInCompanyFn != nil {
+		return m.checkEmpInCompanyFn(ctx, companyID, employeeID)
+	}
+	return true, nil // default: in-company
 }
 
 func (m *mockWorkerHoursRepo) ListForManager(ctx context.Context, companyID, projectID, workDate string) ([]dto.ManagerWorkerHoursEntry, error) {
@@ -115,18 +124,58 @@ func (m *mockWHAuditLog) Log(_ context.Context, p repositories.AuditParams) {
 }
 
 func newWHSvc(repo *mockWorkerHoursRepo) *WorkerHoursService {
-	return &WorkerHoursService{repo: repo, auditRepo: &mockWHAuditLog{}}
+	return &WorkerHoursService{repo: repo, auditRepo: &mockWHAuditLog{}, permEval: defaultAllowWHEval()}
 }
 
 func newWHSvcWithAudit(repo *mockWorkerHoursRepo, audit *mockWHAuditLog) *WorkerHoursService {
-	return &WorkerHoursService{repo: repo, auditRepo: audit}
+	return &WorkerHoursService{repo: repo, auditRepo: audit, permEval: defaultAllowWHEval()}
+}
+
+func newWHSvcWithEval(repo *mockWorkerHoursRepo, eval permissions.PermissionEvaluator) *WorkerHoursService {
+	return &WorkerHoursService{repo: repo, auditRepo: &mockWHAuditLog{}, permEval: eval}
+}
+
+// defaultAllowWHEval returns an evaluator that allows all WH permissions by default
+// (simulates no overrides — role default applies).
+func defaultAllowWHEval() permissions.PermissionEvaluator {
+	return &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			return permissions.PermissionDecision{Allowed: true, Source: permissions.SourceRoleDefault, Key: req.Key}
+		},
+	}
+}
+
+// mockWHEval is a minimal PermissionEvaluator for worker hours tests.
+type mockWHEval struct {
+	evaluateFn func(req permissions.PermissionRequest) permissions.PermissionDecision
+}
+
+func (m *mockWHEval) Evaluate(_ context.Context, req permissions.PermissionRequest) permissions.PermissionDecision {
+	if m.evaluateFn != nil {
+		return m.evaluateFn(req)
+	}
+	return permissions.PermissionDecision{Allowed: true, Source: permissions.SourceRoleDefault, Key: req.Key}
+}
+
+func (m *mockWHEval) EvaluateBatch(_ context.Context, actor permissions.EvaluatorActor, key permissions.Key, projectIDs []string) map[string]permissions.PermissionDecision {
+	result := make(map[string]permissions.PermissionDecision, len(projectIDs))
+	for _, pid := range projectIDs {
+		pid := pid
+		req := permissions.PermissionRequest{Actor: actor, Key: key, ProjectID: &pid}
+		result[pid] = m.Evaluate(context.Background(), req)
+	}
+	return result
+}
+
+func (m *mockWHEval) EffectivePermissions(_ context.Context, _ permissions.EvaluatorActor, _ *string) []permissions.EffectivePermissionEntry {
+	return nil
 }
 
 // ── ListCompanyProjects ───────────────────────────────────────────────────────
 
 func TestListProjects_RadnikSeesAllCompanyProjects(t *testing.T) {
 	svc := newWHSvc(&mockWorkerHoursRepo{})
-	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "radnik")
+	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "radnik", "emp")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -137,7 +186,7 @@ func TestListProjects_RadnikSeesAllCompanyProjects(t *testing.T) {
 
 func TestListProjects_PoslovodaSeesAllCompanyProjects(t *testing.T) {
 	svc := newWHSvc(&mockWorkerHoursRepo{})
-	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "poslovoda")
+	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "poslovoda", "emp")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -159,7 +208,7 @@ func TestListProjects_BothRolesCallSameRepoMethod(t *testing.T) {
 			},
 		}
 		svc := newWHSvc(repo)
-		_, err := svc.ListCompanyProjects(context.Background(), "comp", role)
+		_, err := svc.ListCompanyProjects(context.Background(), "comp", role, "emp")
 		if err != nil {
 			t.Errorf("role=%s: unexpected error: %v", role, err)
 		}
@@ -172,7 +221,7 @@ func TestListProjects_BothRolesCallSameRepoMethod(t *testing.T) {
 func TestListProjects_UnknownRoleForbidden(t *testing.T) {
 	for _, role := range []string{"direktor", "inzenjer", "administracija", ""} {
 		svc := newWHSvc(&mockWorkerHoursRepo{})
-		_, err := svc.ListCompanyProjects(context.Background(), "comp", role)
+		_, err := svc.ListCompanyProjects(context.Background(), "comp", role, "emp")
 		if !errors.Is(err, ErrForbidden) {
 			t.Errorf("role=%q: expected ErrForbidden, got %v", role, err)
 		}
@@ -790,5 +839,405 @@ func TestDeleteEntry_RepoErrorPropagated(t *testing.T) {
 	}
 	if len(audit.logged) != 0 {
 		t.Error("audit must not be written when repo returns an error")
+	}
+}
+
+// ── Phase 4.3 permission evaluator tests (TC-WH-PE-01..22) ───────────────────
+
+// TC-WH-PE-01: Radnik with role default → submit_own allowed, all projects returned.
+func TestListProjects_PE01_RadnikRoleDefault_AllProjectsReturned(t *testing.T) {
+	svc := newWHSvc(&mockWorkerHoursRepo{})
+	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "radnik", "emp-r")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(projects) != 2 {
+		t.Errorf("expected 2 projects, got %d", len(projects))
+	}
+}
+
+// TC-WH-PE-02: Poslovoda with role default → submit_own allowed, all projects returned.
+func TestListProjects_PE02_PoslovodaRoleDefault_AllProjectsReturned(t *testing.T) {
+	svc := newWHSvc(&mockWorkerHoursRepo{})
+	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "poslovoda", "emp-p")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(projects) != 2 {
+		t.Errorf("expected 2 projects, got %d", len(projects))
+	}
+}
+
+// TC-WH-PE-03: Explicit deny on submit_own → empty list (not an error).
+func TestListProjects_PE03_ExplicitDeny_EmptyList(t *testing.T) {
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			return permissions.PermissionDecision{Allowed: false, Source: permissions.SourceExplicitDeny, Key: req.Key}
+		},
+	}
+	repoCalled := false
+	repo := &mockWorkerHoursRepo{
+		listAllProjectsFn: func(_ context.Context, _ string) ([]dto.WorkerProject, error) {
+			repoCalled = true
+			return []dto.WorkerProject{{ID: "p1"}}, nil
+		},
+	}
+	svc := newWHSvcWithEval(repo, eval)
+	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "radnik", "emp")
+	if err != nil {
+		t.Fatalf("expected no error on deny, got %v", err)
+	}
+	if len(projects) != 0 {
+		t.Errorf("expected empty list on deny, got %d projects", len(projects))
+	}
+	if repoCalled {
+		t.Error("repo must not be called when submit_own is denied")
+	}
+}
+
+// TC-WH-PE-04: Repository error in evaluator → error propagated (fail-closed).
+func TestListProjects_PE04_EvaluatorRepoError_ErrorPropagated(t *testing.T) {
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			return permissions.PermissionDecision{Allowed: false, Source: permissions.SourceRepositoryError, Key: req.Key}
+		},
+	}
+	svc := newWHSvcWithEval(&mockWorkerHoursRepo{}, eval)
+	_, err := svc.ListCompanyProjects(context.Background(), "comp", "radnik", "emp")
+	if err == nil {
+		t.Error("expected error on repository error, got nil")
+	}
+}
+
+// TC-WH-PE-05: Explicit grant on submit_own → allowed.
+func TestListProjects_PE05_ExplicitGrant_ProjectsReturned(t *testing.T) {
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			return permissions.PermissionDecision{Allowed: true, Source: permissions.SourceExplicitGrant, Key: req.Key}
+		},
+	}
+	svc := newWHSvcWithEval(&mockWorkerHoursRepo{}, eval)
+	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "radnik", "emp")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(projects) != 2 {
+		t.Errorf("expected 2 projects, got %d", len(projects))
+	}
+}
+
+// TC-WH-PE-06: Radnik role default → submit_own allowed, upsert called.
+func TestSubmit_PE06_RadnikRoleDefault_UpsertCalled(t *testing.T) {
+	upsertCalled := false
+	repo := &mockWorkerHoursRepo{
+		upsertFn: func(_ context.Context, _, _, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
+			upsertCalled = true
+			return &dto.WorkerHoursEntry{ID: "e1"}, nil
+		},
+	}
+	svc := newWHSvc(repo)
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "radnik", baseReq())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !upsertCalled {
+		t.Error("Upsert must be called when submit_own is allowed")
+	}
+}
+
+// TC-WH-PE-07: Poslovoda role default → submit_own allowed, upsert called.
+func TestSubmit_PE07_PoslovodaRoleDefault_UpsertCalled(t *testing.T) {
+	upsertCalled := false
+	repo := &mockWorkerHoursRepo{
+		upsertFn: func(_ context.Context, _, _, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
+			upsertCalled = true
+			return &dto.WorkerHoursEntry{ID: "e1"}, nil
+		},
+	}
+	svc := newWHSvc(repo)
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "poslovoda", baseReq())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !upsertCalled {
+		t.Error("Upsert must be called when submit_own is allowed")
+	}
+}
+
+// TC-WH-PE-08: Explicit deny on submit_own → ErrWorkerHoursNotPermitted, upsert NOT called.
+func TestSubmit_PE08_ExplicitDenySubmitOwn_NotPermitted(t *testing.T) {
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			if req.Key == permissions.WorkerHoursSubmitOwn {
+				return permissions.PermissionDecision{Allowed: false, Source: permissions.SourceExplicitDeny, Key: req.Key}
+			}
+			return permissions.PermissionDecision{Allowed: true, Source: permissions.SourceRoleDefault, Key: req.Key}
+		},
+	}
+	upsertCalled := false
+	repo := &mockWorkerHoursRepo{
+		upsertFn: func(_ context.Context, _, _, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
+			upsertCalled = true
+			return &dto.WorkerHoursEntry{}, nil
+		},
+	}
+	svc := newWHSvcWithEval(repo, eval)
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "radnik", baseReq())
+	if !errors.Is(err, ErrWorkerHoursNotPermitted) {
+		t.Errorf("expected ErrWorkerHoursNotPermitted, got %v", err)
+	}
+	if upsertCalled {
+		t.Error("Upsert must NOT be called when submit_own is denied")
+	}
+}
+
+// TC-WH-PE-09: Repository error in evaluator on submit → fail-closed, upsert NOT called.
+func TestSubmit_PE09_EvaluatorRepoError_FailClosed(t *testing.T) {
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			return permissions.PermissionDecision{Allowed: false, Source: permissions.SourceRepositoryError, Key: req.Key}
+		},
+	}
+	upsertCalled := false
+	repo := &mockWorkerHoursRepo{
+		upsertFn: func(_ context.Context, _, _, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
+			upsertCalled = true
+			return &dto.WorkerHoursEntry{}, nil
+		},
+	}
+	svc := newWHSvcWithEval(repo, eval)
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "radnik", baseReq())
+	if !errors.Is(err, ErrWorkerHoursNotPermitted) {
+		t.Errorf("expected ErrWorkerHoursNotPermitted on repo error, got %v", err)
+	}
+	if upsertCalled {
+		t.Error("Upsert must NOT be called when evaluator has repo error")
+	}
+}
+
+// TC-WH-PE-10: Poslovoda team-hours, role default for submit_team → allowed, upsert called with target emp.
+func TestSubmit_PE10_TeamHours_PoslovodaRoleDefault_UpsertWithTarget(t *testing.T) {
+	var capturedWorkerID string
+	repo := &mockWorkerHoursRepo{
+		upsertFn: func(_ context.Context, _, workerEmpID, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
+			capturedWorkerID = workerEmpID
+			return &dto.WorkerHoursEntry{ID: "e1", WorkerID: workerEmpID}, nil
+		},
+	}
+	svc := newWHSvc(repo)
+	req := baseReq()
+	targetEmp := "worker-emp-id"
+	req.WorkerEmployeeID = &targetEmp
+
+	_, err := svc.Submit(context.Background(), "comp", "poslovoda-emp", "user", "poslovoda", req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if capturedWorkerID != targetEmp {
+		t.Errorf("expected upsert for target emp %q, got %q", targetEmp, capturedWorkerID)
+	}
+}
+
+// TC-WH-PE-11: Poslovoda team-hours, explicit deny on submit_team for project → ErrWorkerHoursNotPermitted.
+func TestSubmit_PE11_TeamHours_ExplicitDenySubmitTeam_NotPermitted(t *testing.T) {
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			if req.Key == permissions.WorkerHoursSubmitTeam {
+				return permissions.PermissionDecision{Allowed: false, Source: permissions.SourceExplicitDeny, Key: req.Key}
+			}
+			return permissions.PermissionDecision{Allowed: true, Source: permissions.SourceRoleDefault, Key: req.Key}
+		},
+	}
+	upsertCalled := false
+	repo := &mockWorkerHoursRepo{
+		upsertFn: func(_ context.Context, _, _, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
+			upsertCalled = true
+			return &dto.WorkerHoursEntry{}, nil
+		},
+	}
+	svc := newWHSvcWithEval(repo, eval)
+	req := baseReq()
+	targetEmp := "worker-emp-id"
+	req.WorkerEmployeeID = &targetEmp
+
+	_, err := svc.Submit(context.Background(), "comp", "poslovoda-emp", "user", "poslovoda", req)
+	if !errors.Is(err, ErrWorkerHoursNotPermitted) {
+		t.Errorf("expected ErrWorkerHoursNotPermitted, got %v", err)
+	}
+	if upsertCalled {
+		t.Error("Upsert must NOT be called when submit_team is denied")
+	}
+}
+
+// TC-WH-PE-12: Radnik cannot submit hours for another employee (role ceiling).
+func TestSubmit_PE12_RadnikCannotSubmitForOther(t *testing.T) {
+	svc := newWHSvc(&mockWorkerHoursRepo{})
+	req := baseReq()
+	otherEmp := "other-emp-id"
+	req.WorkerEmployeeID = &otherEmp
+
+	_, err := svc.Submit(context.Background(), "comp", "radnik-emp", "user", "radnik", req)
+	if !errors.Is(err, ErrForbidden) {
+		t.Errorf("expected ErrForbidden for radnik submitting for other, got %v", err)
+	}
+}
+
+// TC-WH-PE-13: Target employee not in company → ValidationError.
+func TestSubmit_PE13_TargetNotInCompany_ValidationError(t *testing.T) {
+	repo := &mockWorkerHoursRepo{
+		checkEmpInCompanyFn: func(_ context.Context, _, _ string) (bool, error) {
+			return false, nil
+		},
+	}
+	svc := newWHSvc(repo)
+	req := baseReq()
+	targetEmp := "foreign-emp-id"
+	req.WorkerEmployeeID = &targetEmp
+
+	_, err := svc.Submit(context.Background(), "comp", "poslovoda-emp", "user", "poslovoda", req)
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Errorf("expected ValidationError for foreign employee, got %v", err)
+	}
+}
+
+// TC-WH-PE-14: Same employee ID in WorkerEmployeeID → own-hours path (no team check).
+func TestSubmit_PE14_SameWorkerEmployeeID_OwnPath(t *testing.T) {
+	teamCheckCalled := false
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			if req.Key == permissions.WorkerHoursSubmitTeam {
+				teamCheckCalled = true
+			}
+			return permissions.PermissionDecision{Allowed: true, Source: permissions.SourceRoleDefault, Key: req.Key}
+		},
+	}
+	svc := newWHSvcWithEval(&mockWorkerHoursRepo{}, eval)
+	req := baseReq()
+	ownEmp := "poslovoda-emp"
+	req.WorkerEmployeeID = &ownEmp
+
+	_, err := svc.Submit(context.Background(), "comp", "poslovoda-emp", "user", "poslovoda", req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if teamCheckCalled {
+		t.Error("submit_team must NOT be evaluated when WorkerEmployeeID equals caller")
+	}
+}
+
+// TC-WH-PE-15: Existing today-only date validation still applies after permission check.
+func TestSubmit_PE15_DateValidationPreserved(t *testing.T) {
+	req := baseReq()
+	req.WorkDate = "2020-01-01"
+	svc := newWHSvc(&mockWorkerHoursRepo{})
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "radnik", req)
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Errorf("expected ValidationError for wrong date, got %v", err)
+	}
+}
+
+// TC-WH-PE-16: Existing hours validation still applies after permission check.
+func TestSubmit_PE16_HoursValidationPreserved(t *testing.T) {
+	req := baseReq()
+	req.HoursWorked = 25
+	svc := newWHSvc(&mockWorkerHoursRepo{})
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "radnik", req)
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Errorf("expected ValidationError for invalid hours, got %v", err)
+	}
+}
+
+// TC-WH-PE-17: Existing daily cap still applies.
+func TestSubmit_PE17_DailyCapPreserved(t *testing.T) {
+	repo := &mockWorkerHoursRepo{
+		otherHoursFn: func(_ context.Context, _, _, _, _ string) (float64, error) {
+			return 20, nil
+		},
+	}
+	req := baseReq()
+	req.HoursWorked = 5
+	svc := newWHSvc(repo)
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "radnik", req)
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Errorf("expected ValidationError for daily cap, got %v", err)
+	}
+}
+
+// TC-WH-PE-18: Denied own-hours submission leaves no DB side effects.
+func TestSubmit_PE18_DeniedOwnHours_NoUpsert(t *testing.T) {
+	eval := &mockWHEval{
+		evaluateFn: func(req permissions.PermissionRequest) permissions.PermissionDecision {
+			return permissions.PermissionDecision{Allowed: false, Source: permissions.SourceExplicitDeny, Key: req.Key}
+		},
+	}
+	upsertCalled := false
+	repo := &mockWorkerHoursRepo{
+		upsertFn: func(_ context.Context, _, _, _, _ string, _ float64, _ *string, _ *string, _ string, _ *string) (*dto.WorkerHoursEntry, error) {
+			upsertCalled = true
+			return &dto.WorkerHoursEntry{}, nil
+		},
+	}
+	svc := newWHSvcWithEval(repo, eval)
+	_, err := svc.Submit(context.Background(), "comp", "emp", "user", "poslovoda", baseReq())
+	if !errors.Is(err, ErrWorkerHoursNotPermitted) {
+		t.Errorf("expected ErrWorkerHoursNotPermitted, got %v", err)
+	}
+	if upsertCalled {
+		t.Error("Upsert must NOT be called when permission is denied")
+	}
+}
+
+// TC-WH-PE-19: Catalogue WorkerHoursSubmitOwn.Enforced == true.
+func TestCatalogue_PE19_WorkerHoursSubmitOwn_Enforced(t *testing.T) {
+	def, ok := permissions.Lookup(permissions.WorkerHoursSubmitOwn)
+	if !ok {
+		t.Fatal("WorkerHoursSubmitOwn not found in catalogue")
+	}
+	if !def.Enforced {
+		t.Error("WorkerHoursSubmitOwn.Enforced must be true")
+	}
+}
+
+// TC-WH-PE-20: Catalogue WorkerHoursSubmitTeam.Enforced == true.
+func TestCatalogue_PE20_WorkerHoursSubmitTeam_Enforced(t *testing.T) {
+	def, ok := permissions.Lookup(permissions.WorkerHoursSubmitTeam)
+	if !ok {
+		t.Fatal("WorkerHoursSubmitTeam not found in catalogue")
+	}
+	if !def.Enforced {
+		t.Error("WorkerHoursSubmitTeam.Enforced must be true")
+	}
+}
+
+// TC-WH-PE-21: Manager methods do not use permEval (deletion, correction, etc. unchanged).
+func TestManagerMethods_PE21_UnchangedAfterPermEvalInjection(t *testing.T) {
+	svc := newWHSvc(&mockWorkerHoursRepo{})
+	// Manager correction still requires isManager role check, not permEval.
+	err := svc.CorrectEntry(context.Background(), "comp", "radnik", "user", "entry", dto.CorrectWorkerHoursRequest{NewHours: 8, Reason: "test"})
+	if !errors.Is(err, ErrForbidden) {
+		t.Errorf("expected ErrForbidden for radnik correction, got %v", err)
+	}
+}
+
+// TC-WH-PE-22: Radnik with no overrides retains full project access (baseline preserved).
+func TestListProjects_PE22_RadnikNoOverrides_BaselinePreserved(t *testing.T) {
+	projectsSeen := 0
+	repo := &mockWorkerHoursRepo{
+		listAllProjectsFn: func(_ context.Context, _ string) ([]dto.WorkerProject, error) {
+			projectsSeen = 3
+			return []dto.WorkerProject{{ID: "p1"}, {ID: "p2"}, {ID: "p3"}}, nil
+		},
+	}
+	svc := newWHSvc(repo) // defaultAllowWHEval → role default → allowed
+	projects, err := svc.ListCompanyProjects(context.Background(), "comp", "radnik", "emp-r")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(projects) != projectsSeen {
+		t.Errorf("radnik baseline: expected %d projects, got %d", projectsSeen, len(projects))
 	}
 }

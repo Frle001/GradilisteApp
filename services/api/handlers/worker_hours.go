@@ -23,7 +23,7 @@ func NewWorkerHoursHandler(svc *services.WorkerHoursService) *WorkerHoursHandler
 // GET /api/worker-hours/projects
 func (h *WorkerHoursHandler) ListProjects(c *gin.Context) {
 	u := appctx.GetAuthUser(c)
-	projects, err := h.svc.ListCompanyProjects(c.Request.Context(), u.CompanyID, u.Role)
+	projects, err := h.svc.ListCompanyProjects(c.Request.Context(), u.CompanyID, u.Role, u.EmployeeID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
@@ -74,6 +74,10 @@ func (h *WorkerHoursHandler) Submit(c *gin.Context) {
 		}
 		if errors.Is(err, services.ErrForbidden) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "Nemate pristup ovoj operaciji"})
+			return
+		}
+		if errors.Is(err, services.ErrWorkerHoursNotPermitted) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Nemate ovlast za unos sati za ovaj projekt"})
 			return
 		}
 		if errors.Is(err, services.ErrSubmissionConflict) {

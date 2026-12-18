@@ -90,8 +90,6 @@ func main() {
 	invHandler := handlers.NewInventoryHandler(invSvc)
 
 	whRepo := repositories.NewWorkerHoursRepository(db)
-	whSvc := services.NewWorkerHoursService(whRepo, auditRepo)
-	whHandler := handlers.NewWorkerHoursHandler(whSvc)
 
 	mhRepo := repositories.NewManagementHoursRepository(db)
 	mhSvc := services.NewManagementHoursService(mhRepo)
@@ -145,6 +143,9 @@ func main() {
 
 	drSvc := services.NewDailyReportService(db, drRepo, auditRepo, rmeRepo, permEval)
 	drHandler := handlers.NewDailyReportHandler(drSvc)
+
+	whSvc := services.NewWorkerHoursService(whRepo, auditRepo, permEval)
+	whHandler := handlers.NewWorkerHoursHandler(whSvc)
 
 	mpRepo := repositories.NewMaterialPurchasesRepository(db)
 	mpSvc := services.NewMaterialPurchasesService(mpRepo, auditRepo, storageSvc, permEval)

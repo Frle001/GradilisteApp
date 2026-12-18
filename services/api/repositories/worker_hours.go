@@ -627,3 +627,19 @@ func (r *WorkerHoursRepository) AddComment(
 	}
 	return &c, nil
 }
+
+// CheckEmployeeInCompany returns true when the given employeeID belongs to the
+// company and is currently active. Used to validate cross-employee hour submissions.
+func (r *WorkerHoursRepository) CheckEmployeeInCompany(ctx context.Context, companyID, employeeID string) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM employees
+			WHERE id = $1::uuid AND company_id = $2::uuid AND active = true
+		)
+	`, employeeID, companyID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("worker_hours.CheckEmployeeInCompany: %w", err)
+	}
+	return exists, nil
+}
