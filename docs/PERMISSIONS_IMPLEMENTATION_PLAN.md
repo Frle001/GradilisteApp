@@ -1595,7 +1595,7 @@ Build tag: `//go:build integration`
 
 `apps/web/app/dashboard/my-hours/page.tsx` (the operative page for radnik/poslovoda):
 - **Route confirmed**: `/dashboard/my-hours` is the actual form page; `/dashboard/radni-sati` is a navigation hub that routes to it.
-- **`permissionRevoked` state**: set to `true` on 403 from either the direct fallback path (`response.status === 403`) or the offline sync engine (`entry.lastError?.includes('ovlast')`).
+- **`permissionRevoked` state**: set to `true` on 403 from either the direct fallback path (`response.status === 403`) or the offline sync engine (`entry.lastError === 'Nemate ovlast za unos sati za ovaj projekt'`). Exact string match used for the offline path because the sync engine stores only the Croatian error message string from `response.data.error`, not a structured status code.
 - **Revocation banner**: amber alert shown above the form; "Ovlast uklonjena" header with "Nemate više ovlast za unos sati" message; "Pokušaj ponovo" button re-fetches projects.
 - **Form state preserved**: `hours`, `notes`, `workDescription` are NOT cleared on 403, allowing the user to retry if permissions are restored.
 - **Project list refresh**: `fetchProjects()` is called on 403 (returns empty list from denied evaluator); clears `permissionRevoked` if projects come back non-empty.
@@ -1621,16 +1621,48 @@ Build tag: `//go:build integration`
 2. **Explicit deny has operational effect**: submit_own deny → empty project list + 403 on submit. Verified by DB-WH-01, DB-WH-02, PE-04, PE-09. ✓
 3. **Revocation restores baseline**: After override is revoked, full project list is returned. Verified by DB-WH-03. ✓
 4. **Team-hours requires assignment**: Poslovoda must be assigned to the project for `submit_team` to be allowed by role default. Verified by DB-WH-04 (assigned + deny → 403), DB-WH-05 (assigned + no deny → allowed). ✓
-5. **Company isolation**: `CheckEmployeeInCompany` verifies target worker belongs to caller's company before team-hours upsert. Verified by PE-17. ✓
+5. **Company isolation**: `CheckEmployeeInCompany` verifies target worker belongs to caller's company before team-hours upsert. Verified by PE-13. ✓
+5a. **Project supervision scope**: `CheckWorkerOnProject` verifies target worker is assigned to the same project as the caller-poslovoda before team-hours upsert. Company membership alone does not grant unrestricted authority. Added in review commit. Verified by PE-13b. ✓
 6. **Direktor/inženjer unaffected**: Management corrections and deletions remain gated by `RequireRoles` only. `submit_own`/`submit_team` checks only run for radnik/poslovoda paths. ✓
 7. **Denied submit leaves no DB rows**: Upsert is never called when permission is denied. Verified by DB-WH-02, DB-WH-06, PE-09, PE-16. ✓
 8. **Cross-module isolation**: WH override for radnik does not affect MP or DR decisions for other employees. Verified by DB-WH-07. ✓
 9. **Catalogue enforcement flags**: Both WH keys marked `Enforced: true`. TC-22 updated. Verified by PE-21, TC-22. ✓
 10. **No push or merge performed**: Changes committed to `feat/permissions-phase-4-worker-hours` only. ✓
 
+### Review resolution (commit 3a115e5)
+
+The following concerns from the Phase 4.3 review were addressed:
+
+**Concern 1 — Team-hours authorization**: The team-hours path is new functionality introduced in Phase 4.3 (`WorkerEmployeeID` DTO field and cross-employee submission path did not exist before). The original implementation only checked `CheckEmployeeInCompany` for the target worker. This was insufficient: company membership alone does not define a supervision relationship. The fix adds `CheckWorkerOnProject` after `CheckEmployeeInCompany`. Authorization model: poslovoda may submit hours for a worker only when both are actively assigned to the same project. This is the natural "supervision scope" definition for the construction domain.
+
+**New business capability disclosure**: Poslovoda can now submit working hours on behalf of radnik employees assigned to the same project. This capability is new (did not exist before Phase 4.3). It is gated by: (a) caller role = poslovoda, (b) `submit_team` permission for the project (SourceAssignment by default; can be explicitly denied), (c) target worker active in company, (d) target worker assigned to same project.
+
+**Concern 2 — ScopeGlobal for submit_own**: `worker_hours.submit_own` is intentionally ScopeGlobal. This means the permission controls whether the person can submit hours at all — it does not vary per project. The form shows all active company projects; the permission is "can this person submit" not "can this person submit for project X". The management UI for overrides uses a project selector only for ScopeProject permissions (submit_team); submit_own shows no project field. Documented in catalogue.go inline comment.
+
+**Concern 3 — Frontend routing**: Both poslovoda and radnik reach `my-hours` via `/dashboard/radni-sati` hub → `/dashboard/my-hours`. The revocation banner is on `my-hours/page.tsx`, the correct page. The offline sync error detection was changed from `includes('ovlast')` to exact match `=== 'Nemate ovlast za unos sati za ovaj projekt'` because the sync engine stores only the Croatian error string from `response.data.error`, not a structured status code.
+
+**Concern 4 — gofmt**: Docker `gofmt -l .` output showed 17 files with line-ending differences (CRLF on Windows host vs. LF expected by Linux gofmt). These were CRLF-only differences — `git diff HEAD` confirmed no actual Go formatting content changes for any of the 17 files. No separate gofmt commit was needed; the Phase 4.3 files were already correctly formatted.
+
+**Concern 5 — DB side effects**: Confirmed by DB-WH-02 and DB-WH-06. `Upsert` is the only DB write in `Submit`. Service returns before `Upsert` on any denied path. `worker_daily_hours`, payroll totals, and project costs are unaffected by denied submissions.
+
+### Post-review CI results (commit 3a115e5)
+
+| Check | Result |
+|-------|--------|
+| `gofmt -l .` (all Go files, Linux/Docker) | PASS — zero violations |
+| `go vet ./...` | PASS |
+| `go test ./... -timeout 60s` (all packages, full project mount) | PASS |
+| `go build -o /dev/null .` (main API) | PASS |
+| `go build -o /dev/null ./cmd/create-admin` | PASS |
+| `npx tsc --noEmit` | PASS |
+| `npx next build` | PASS |
+| `git diff --check` | PASS |
+| DB-WH integration tests (`-tags integration ./services/...`) | PASS (all 7) |
+| PE unit tests (services package) | PASS (23: PE-01..22 + PE-13b) |
+
 ### Constraints respected
 
-- No push or merge performed
+- No push or merge performed (pending review approval)
 - No Phase 4.4 started
 - No existing migration history modified
 - No production data modified
